@@ -10,11 +10,12 @@ import {
 import { EventConnectorTile } from "./EventConnectorTile";
 
 /** Unified GitHub & self-hosted GitLab app tiles rendered inline inside Apps → Developer tools. */
-export function EventConnectorCards({ filter, category, search, refreshKey = 0, onCount }: {
+export function EventConnectorCards({ filter, category, search, refreshKey = 0, cards, onCount }: {
   filter: "all" | "connected" | "mcp";
   category: string | null;
   search: string;
   refreshKey?: number;
+  cards?: ReadonlyArray<{ slug: string; logo: string | null }> | null;
   onCount?: (connected: number, shown: number) => void;
 }) {
   const { apps, replace } = useForgeApps(refreshKey);
@@ -54,6 +55,7 @@ export function EventConnectorCards({ filter, category, search, refreshKey = 0, 
         <EventConnectorTile
           key={app.id}
           app={app}
+          logo={cards?.find((c) => c.slug === app.id)?.logo ?? null}
           busy={busyId === app.id}
           error={errors[app.id] ?? null}
           onConnect={(input) => run(app.id, connectForgeApp(app.id, input))}

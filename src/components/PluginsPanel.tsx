@@ -721,7 +721,7 @@ export function PluginsPanel() {
                 <div data-native-card="x" className={showX && !inCategoryView ? "contents" : "hidden"}><XCard refreshKey={cardsRefresh} onConnection={setXConnected} /></div>
                 <div data-native-card="email" className={showEmail && !inCategoryView ? "contents" : "hidden"}><EmailCard refreshKey={cardsRefresh} onConnection={setEmailConnected} /></div>
                 <div data-native-card="postiz" className={postizHere ? "contents" : "hidden"}><PostizCard refreshKey={cardsRefresh} onConnection={setPostizConnected} /></div>
-                <EventConnectorCards filter={listing} category={inCategoryView ? category : null} search={search} refreshKey={cardsRefresh} onCount={onEventAppsCount} />
+                <EventConnectorCards filter={listing} category={inCategoryView ? category : null} search={search} refreshKey={cardsRefresh} cards={cards} onCount={onEventAppsCount} />
                 {allShown.map((card) => renderTile(card))}
               </AppsSection>
             </div>

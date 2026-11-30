@@ -38,24 +38,36 @@ async function renderCards(props: Parameters<typeof EventConnectorCards>[0]) {
 }
 
 const GH: ForgeApp = {
-  id: "github", title: "GitHub", description: "Pull requests, repositories, and automated workflows.",
+  id: "github", title: "GitHub Event", description: "Pull requests, repositories, and automated workflows.",
   baseUrl: "https://api.github.com", connected: false, login: null,
 };
 const GL: ForgeApp = {
-  id: "gitlab", title: "GitLab", description: "Self-hosted GitLab projects, merge requests, and CI events.",
-  baseUrl: "https://git.oceanlabs.dev", connected: false, login: null,
+  id: "gitlab", title: "GitLab Event", description: "Self-hosted GitLab projects, merge requests, and CI events.",
+  baseUrl: "", connected: false, login: null,
 };
 
-describe("Unified Forge App cards (GitHub & self-hosted GitLab)", () => {
-  it("shows in All and Developer tools, hides in other categories, and filters by Connected and search", async () => {
+describe("Unified Forge App cards (GitHub Event & self-hosted GitLab Event)", () => {
+  it("renders GitHub Event / GitLab Event with shared ServiceIcon, shows in Developer tools, and filters by Connected and search", async () => {
     apiMock.mockResolvedValue({ apps: [{ ...GH, connected: true, login: "kevinle128" }, GL] });
 
     const onCount = vi.fn();
-    const el = await renderCards({ filter: "all", category: "Developer tools", search: "", onCount });
+    const el = await renderCards({
+      filter: "all",
+      category: "Developer tools",
+      search: "",
+      cards: [{ slug: "github", logo: "https://logos.example/github.svg" }],
+      onCount,
+    });
     expect(el.querySelectorAll("[data-event-source-tile]").length).toBe(2);
     expect(onCount).toHaveBeenLastCalledWith(1, 2);
+    expect(el.textContent).toContain("GitHub Event");
+    expect(el.textContent).toContain("GitLab Event");
     expect(el.textContent).toContain("@kevinle128");
     expect(el.textContent).toContain("Required PAT scopes");
+    const imgs = [...el.querySelectorAll<HTMLImageElement>("img")].map((img) => img.src);
+    expect(imgs).toContain("https://logos.example/github.svg");
+    expect(imgs.some((src) => src.includes("domain=gitlab.com"))).toBe(true);
+    expect(el.querySelector<HTMLInputElement>("input[type='url']")!.value).toBe("");
 
     await act(async () => { root!.render(createElement(EventConnectorCards, { filter: "all", category: "Social", search: "", onCount })); });
     expect(el.querySelectorAll("[data-event-source-tile]").length).toBe(0);
@@ -134,8 +146,14 @@ describe("Unified Forge App cards (GitHub & self-hosted GitLab)", () => {
     });
 
     const getKeyBtn = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Get a GitLab key"))!;
+    expect(getKeyBtn.disabled).toBe(true);
     await act(async () => { getKeyBtn.click(); });
-    expect(openExternalMock).toHaveBeenCalledWith("https://git.oceanlabs.dev/-/user_settings/personal_access_tokens");
+    expect(openExternalMock).not.toHaveBeenCalled();
+
+    await act(async () => { setVal(urlInput, "gitlab.example.com"); });
+    expect(getKeyBtn.disabled).toBe(false);
+    await act(async () => { getKeyBtn.click(); });
+    expect(openExternalMock).toHaveBeenCalledWith("https://gitlab.example.com/-/user_settings/personal_access_tokens");
 
     const connectBtn = el.querySelector<HTMLButtonElement>("button[aria-label*='Connect']")!;
     await act(async () => { connectBtn.click(); });

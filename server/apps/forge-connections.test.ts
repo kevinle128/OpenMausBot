@@ -47,7 +47,7 @@ describe("forge-connections", () => {
     });
 
     const connected = await connectForgeApp(store, "github", { token: "ghp_secret_token_123" }, fakeFetch);
-    expect(connected).toMatchObject({ id: "github", connected: true, login: "kevinle128" });
+    expect(connected).toMatchObject({ id: "github", title: "GitHub Event", connected: true, login: "kevinle128" });
     expect(JSON.stringify(connected)).not.toContain("ghp_secret_token_123");
     if (process.platform !== "win32") expect(statSync(store).mode & 0o777).toBe(0o600);
 
@@ -68,24 +68,26 @@ describe("forge-connections", () => {
     expect(readFileSync(store, "utf8")).not.toContain("ghp_secret_token_123");
   });
 
-  it("supports self-hosted GitLab URLs and rejects invalid tokens or non-https URLs", async () => {
+  it("requires user-entered GitLab URL, supports self-hosted URLs, and rejects invalid tokens or non-https URLs", async () => {
     const store = tempStore();
+    expect(listForgeApps(store).find((a) => a.id === "gitlab")).toMatchObject({ title: "GitLab Event", baseUrl: "", connected: false });
+    await expect(connectForgeApp(store, "gitlab", { token: "glpat_ok" })).rejects.toThrow(/Server URL is required/);
     await expect(connectForgeApp(store, "gitlab", { token: "glpat_ok", baseUrl: "http://evil.example.com" })).rejects.toThrow(/https/);
 
     const badFetch = stubFetch(() => ({ status: 401, body: { message: "401 Unauthorized" } }));
-    await expect(connectForgeApp(store, "gitlab", { token: "glpat_bad", baseUrl: "https://git.oceanlabs.dev" }, badFetch)).rejects.toThrow(/rejected/);
+    await expect(connectForgeApp(store, "gitlab", { token: "glpat_bad", baseUrl: "https://gitlab.example.com" }, badFetch)).rejects.toThrow(/rejected/);
 
     const seenInits: Array<RequestInit | undefined> = [];
     const okFetch = stubFetch((url, init) => {
       seenInits.push(init);
-      if (url === "https://git.oceanlabs.dev/api/v4/user") return { status: 200, body: { username: "kevin.le" } };
-      if (url.startsWith("https://git.oceanlabs.dev/api/v4/projects")) {
+      if (url === "https://gitlab.example.com/api/v4/user") return { status: 200, body: { username: "kevin.le" } };
+      if (url.startsWith("https://gitlab.example.com/api/v4/projects")) {
         return { status: 200, body: [{ path_with_namespace: "vtc/backend/api" }] };
       }
       return { status: 404, body: {} };
     });
-    const gl = await connectForgeApp(store, "gitlab", { token: "glpat_good", baseUrl: "https://git.oceanlabs.dev/" }, okFetch);
-    expect(gl).toMatchObject({ id: "gitlab", connected: true, login: "kevin.le", baseUrl: "https://git.oceanlabs.dev" });
+    const gl = await connectForgeApp(store, "gitlab", { token: "glpat_good", baseUrl: "https://gitlab.example.com/" }, okFetch);
+    expect(gl).toMatchObject({ id: "gitlab", title: "GitLab Event", connected: true, login: "kevin.le", baseUrl: "https://gitlab.example.com" });
     expect(seenInits.every((init) => init?.redirect === "error")).toBe(true);
 
     const projects = await listForgeRepositories(store, "gitlab", { fetchImpl: okFetch });
