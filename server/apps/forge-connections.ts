@@ -34,20 +34,21 @@ interface StoredForge {
 type StoredMap = Partial<Record<ForgeId, StoredForge>>;
 
 export const DEFAULT_GITHUB_API = "https://api.github.com";
-export const DEFAULT_GITLAB_URL = "https://git.oceanlabs.dev";
 const CACHE_TTL_MS = 5 * 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
 
-const META: Record<ForgeId, { title: string; description: string; defaultUrl: string }> = {
+const META: Record<ForgeId, { title: string; label: string; description: string; defaultUrl: string }> = {
   github: {
-    title: "GitHub",
+    title: "GitHub Event",
+    label: "GitHub",
     description: "Pull requests, repositories, and automated workflows.",
     defaultUrl: DEFAULT_GITHUB_API,
   },
   gitlab: {
-    title: "GitLab",
+    title: "GitLab Event",
+    label: "GitLab",
     description: "Self-hosted GitLab projects, merge requests, and CI events.",
-    defaultUrl: DEFAULT_GITLAB_URL,
+    defaultUrl: "",
   },
 };
 
@@ -108,10 +109,11 @@ function readStore(path: string): StoredMap {
       const entry = (raw as Record<string, unknown>)[id];
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       const rec = entry as Record<string, unknown>;
-      if (typeof rec.token === "string" && rec.token.length > 0) {
+      const baseUrl = typeof rec.baseUrl === "string" && rec.baseUrl.trim() ? rec.baseUrl.trim() : META[id].defaultUrl;
+      if (typeof rec.token === "string" && rec.token.length > 0 && baseUrl) {
         out[id] = {
           token: rec.token,
-          baseUrl: typeof rec.baseUrl === "string" && rec.baseUrl ? rec.baseUrl : META[id].defaultUrl,
+          baseUrl,
           ...(typeof rec.login === "string" && rec.login ? { login: rec.login } : {}),
         };
       }
@@ -190,7 +192,9 @@ export async function connectForgeApp(
 ): Promise<ForgeAppView> {
   const token = input.token.trim();
   if (!token || /\s/.test(token)) throw new ForgeError(400, "Personal Access Token must not be empty or contain spaces");
-  const baseUrl = input.baseUrl?.trim() ? normalizeForgeUrl(input.baseUrl) : META[id].defaultUrl;
+  const rawUrl = input.baseUrl?.trim() || META[id].defaultUrl;
+  if (!rawUrl) throw new ForgeError(400, "Server URL is required for GitLab");
+  const baseUrl = normalizeForgeUrl(rawUrl.includes("://") ? rawUrl : `https://${rawUrl}`);
   const checkUrl = id === "github" ? `${baseUrl}/user` : `${baseUrl}/api/v4/user`;
   const { status, body } = await fetchJson(fetchImpl, checkUrl, authHeaders(id, token));
   if (status === 401 || status === 403) {
@@ -199,7 +203,7 @@ export async function connectForgeApp(
       : "GitLab rejected this Personal Access Token. Check that it has read_api or api scope.");
   }
   if (status < 200 || status >= 300 || !body || typeof body !== "object") {
-    throw new ForgeError(502, `${META[id].title} returned HTTP ${status}`);
+    throw new ForgeError(502, `${META[id].label} returned HTTP ${status}`);
   }
   const rec = body as Record<string, unknown>;
   const login = typeof rec.login === "string" ? rec.login : typeof rec.username === "string" ? rec.username : undefined;
@@ -293,7 +297,7 @@ export async function listForgeRepositories(
     if (!clean || seen.has(clean.toLowerCase())) continue;
     seen.add(clean.toLowerCase());
     addOwner(clean);
-    allItems.push({ id: clean, label: clean, meta: META[id].title, group: "all" });
+    allItems.push({ id: clean, label: clean, meta: META[id].label, group: "all" });
   }
 
   const wildcards: ResourceItem[] = [...owners.entries()]

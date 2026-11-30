@@ -1,5 +1,6 @@
-import { Check, ExternalLink, Github, Gitlab, Loader2 } from "lucide-react";
+import { Check, ExternalLink, Loader2 } from "lucide-react";
 import { useState } from "react";
+import { ServiceIcon } from "@/components/ServiceIcon";
 import { openExternalLink } from "@/lib/app-links";
 import { t } from "@/lib/i18n";
 import type { ForgeApp } from "@/lib/forge-apps";
@@ -29,9 +30,10 @@ function hostOf(url: string): string {
   try { return new URL(url).host; } catch { return url; }
 }
 
-/** Unified Native Forge App tile (GitHub / self-hosted GitLab) inside Apps → Developer tools. */
-export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }: {
+/** Unified Native Forge App tile (GitHub Event / self-hosted GitLab Event) inside Apps → Developer tools. */
+export function EventConnectorTile({ app, logo, busy, error, onConnect, onDisconnect }: {
   app: ForgeApp;
+  logo?: string | null;
   busy: boolean;
   error: string | null;
   onConnect: (input: { token: string; baseUrl?: string }) => Promise<boolean>;
@@ -40,9 +42,10 @@ export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }
   const [token, setToken] = useState("");
   const [baseUrl, setBaseUrl] = useState(app.baseUrl);
   const isGitLab = app.id === "gitlab";
+  const domain = isGitLab ? "gitlab.com" : "github.com";
+  const serviceName = isGitLab ? "GitLab" : "GitHub";
   const canConnect = token.trim().length > 0 && (!isGitLab || baseUrl.trim().length > 0);
   const tokenUrl = isGitLab ? (safeGitLabTokenUrl(baseUrl) ?? safeGitLabTokenUrl(app.baseUrl)) : GITHUB_TOKEN_URL;
-  const Icon = isGitLab ? Gitlab : Github;
 
   const submit = () => {
     if (!canConnect || busy) return;
@@ -51,7 +54,7 @@ export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }
   };
 
   const subtitle = app.connected
-    ? [app.login ? `@${app.login}` : null, isGitLab ? hostOf(app.baseUrl) : null].filter(Boolean).join(" · ") || app.description
+    ? [app.login ? `@${app.login}` : null, isGitLab && app.baseUrl ? hostOf(app.baseUrl) : null].filter(Boolean).join(" · ") || app.description
     : app.description;
 
   return (
@@ -60,9 +63,11 @@ export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }
       className="flex min-w-0 flex-col rounded-xl px-2 py-2 transition-colors hover:bg-raised/40"
     >
       <div className="flex items-center gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] bg-control text-ink">
-          <Icon size={22} />
-        </span>
+        <ServiceIcon
+          key={`${logo ?? ""}:${domain}`}
+          card={{ logo: logo ?? null, domain, label: app.title }}
+          className="size-10 shrink-0 rounded-[8px]"
+        />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-[14px] font-semibold leading-5 text-ink">{app.title}</span>
@@ -91,7 +96,7 @@ export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }
                 autoComplete="off"
                 spellCheck={false}
                 aria-label={t("forgeApps.gitlab.serverUrl")}
-                placeholder="https://git.oceanlabs.dev"
+                placeholder="https://gitlab.example.com"
                 onChange={(event) => setBaseUrl(event.target.value)}
                 className="h-8 w-full min-w-0 rounded-lg bg-inset px-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none focus:ring-1 focus:ring-accent/50"
               />
@@ -102,8 +107,8 @@ export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }
               disabled={busy}
               autoComplete="off"
               spellCheck={false}
-              aria-label={t("hostedMcp.keyLabel", { service: app.title })}
-              placeholder={t("hostedMcp.keyPlaceholder", { service: app.title })}
+              aria-label={t("hostedMcp.keyLabel", { service: serviceName })}
+              placeholder={t("hostedMcp.keyPlaceholder", { service: serviceName })}
               onChange={(event) => setToken(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
               className="h-8 w-full min-w-0 rounded-lg bg-inset px-2.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none focus:ring-1 focus:ring-accent/50"
@@ -115,7 +120,7 @@ export function EventConnectorTile({ app, busy, error, onConnect, onDisconnect }
               onClick={() => { if (tokenUrl) void openExternalLink(tokenUrl); }}
               className="inline-flex items-center gap-1 text-[12px] font-medium text-accent-text hover:underline disabled:opacity-40"
             >
-              {t("hostedMcp.getKey", { service: app.title })}
+              {t("hostedMcp.getKey", { service: serviceName })}
               <ExternalLink size={11} aria-hidden="true" />
             </button>
           </div>
