@@ -2792,6 +2792,39 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("serves the Paseo tool routes only to a bot with the switch on, and refuses a body that names another bot or conversation", async () => {
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const peer = (await api("POST", "/api/bots")).body.bot;
+    try {
+      const token = await mintTestCapability(BASE, bot.id, bot.threadId);
+      const call = async (bearer: string, body: unknown, route = "list_hosts") => {
+        const response = await fetch(`${BASE}/api/internal/paseo/${route}`, {
+          method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+        return { status: response.status, body: await response.json() as Record<string, unknown> };
+      };
+      expect((await call("", {})).status).toBe(401);
+      const off = await call(token, {});
+      expect([off.status, String(off.body.error)]).toEqual([403, expect.stringMatching(/off for this bot/)]);
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { paseoTools: true })).status).toBe(200);
+      const on = await call(token, {});
+      expect(on.status).toBe(200);
+      expect(JSON.parse(String(on.body.text))).toEqual([]);
+      const forgedThread = await call(token, { fromThreadId: peer.threadId });
+      expect([forgedThread.status, String(forgedThread.body.error)]).toEqual([403, expect.stringMatching(/different conversation/)]);
+      const forgedBot = await call(token, { fromBotId: peer.id });
+      expect([forgedBot.status, String(forgedBot.body.error)]).toEqual([403, expect.stringMatching(/different bot/)]);
+      const peerToken = await mintTestCapability(BASE, peer.id, peer.threadId);
+      expect((await call(peerToken, { fromThreadId: bot.threadId })).status).toBe(403);
+      expect((await call(peerToken, {})).status).toBe(403);
+      const wrongKind = await mintTestCapability(BASE, bot.id, bot.threadId, { kind: "connectors" });
+      expect((await call(wrongKind, {})).status).toBe(403);
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`);
+      await api("DELETE", `/api/bots/${peer.id}`);
+    }
+  });
+
   it("rejects a slow internal mutation when its bot is deleted before the body arrives", async () => {
     const chief = (await api("POST", "/api/bots")).body.bot;
     const lateName = `Late operator ${chief.id}`;

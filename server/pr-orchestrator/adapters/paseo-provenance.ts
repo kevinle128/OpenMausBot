@@ -65,6 +65,8 @@ export function createdUrl(item: PaseoTimelineItem): string | null {
 export interface ProvenanceDeps {
   connection: Source;
   book: AgentBook;
+  /** The daemon's own id, written into every owner found here; null until the daemon has said it. */
+  hostId(): string | null;
   log(line: string): void;
   now(): number;
   gitlabHosts(): string[];
@@ -101,8 +103,8 @@ export function createProvenance(deps: ProvenanceDeps) {
     return path.at(-1)!;
   }
 
-  const ownerOf = (root: AgentInfo, boundBy: Owner["boundBy"]): Owner => ({
-    runtime: "paseo", hostId: "local", agentId: root.id, workspaceId: root.workspaceId, projectId: null,
+  const ownerOf = (root: AgentInfo, hostId: string, boundBy: Owner["boundBy"]): Owner => ({
+    runtime: "paseo", hostId, agentId: root.id, workspaceId: root.workspaceId, projectId: null,
     harness: root.provider, model: root.model, cwd: root.cwd, boundBy, boundAt: deps.now(),
   });
 
@@ -118,19 +120,21 @@ export function createProvenance(deps: ProvenanceDeps) {
     let items: PaseoTimelineItem[];
     try {
       items = await connection.timelineTail(agentId, 100);
-    } catch (error) {
-      log(`pr-orchestrator: the timeline of agent ${agentId} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      log(`pr-orchestrator: the timeline of agent ${agentId} could not be read`);
       return;
     }
     // Binding may have been switched off or the last watcher gone while the timeline was read: mark nothing as seen.
     if (stopped || listeners.size === 0 || deps.enabled?.() === false) return;
+    const hostId = deps.hostId();
+    if (hostId === null) return;
     for (const item of items) {
       const url = createdUrl(item);
       const pr = url ? parse(url) : null;
       if (!pr || !firstSeen(`${agentId}\n${pr.url}`)) continue;
       const root = rootOf(agentId);
       if (!root) continue;
-      const created: Created = { pr: { provider: pr.provider, repo: pr.repo, number: pr.number, url: pr.url }, owner: ownerOf(root, boundBy), at: deps.now() };
+      const created: Created = { pr: { provider: pr.provider, repo: pr.repo, number: pr.number, url: pr.url }, owner: ownerOf(root, hostId, boundBy), at: deps.now() };
       log(`pr-orchestrator: agent ${agentId} opened ${pr.url}; owner is agent ${root.id}`);
       for (const listener of listeners) listener(created);
     }
@@ -181,7 +185,8 @@ export function createProvenance(deps: ProvenanceDeps) {
       const now = deps.now();
       const missedAt = misses.get(target.url);
       if (missedAt !== undefined && now - missedAt < MISS_MEMORY_MS) return "next";
-      if (!connection.connected || !book.synced) throw new PortUnavailableError("the Paseo daemon is not connected or has not listed its agents yet");
+      const hostId = deps.hostId();
+      if (!connection.connected || !book.synced || hostId === null) throw new PortUnavailableError("the Paseo daemon is not connected or has not listed its agents yet");
       const candidates = book.all()
         .filter(entry => now - entry.changedAt <= RESOLVE_WINDOW_MS)
         .sort((a, b) => b.changedAt - a.changedAt)
@@ -202,7 +207,7 @@ export function createProvenance(deps: ProvenanceDeps) {
           return url !== null && parse(url)?.url === target.url;
         });
         const root = found ? rootOf(info.id) : null;
-        if (root) return ownerOf(root, "backfill");
+        if (root) return ownerOf(root, hostId, "backfill");
       }
       misses.set(target.url, now);
       if (misses.size > REPORTED_MAX) misses.delete(misses.keys().next().value as string);

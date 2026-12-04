@@ -225,3 +225,22 @@ describe("settledQuestionLine", () => {
     expect(settledQuestionLine([model], undefined)).toEqual({ label: "Answered", value: "" });
   });
 });
+
+describe("QuestionCard of a Paseo agent on a named host", () => {
+  const SUBTITLE = "Deploy agent · /work/app\nHost: MacBook\nShould I run the migration on the staging database?";
+
+  it("keeps the Host line on its own line in the question", () => {
+    const html = render(asked({ subtitle: SUBTITLE, options: ["Yes, staging only", "No"] }));
+    expect(html).toMatch(/<span class="whitespace-pre-line">Deploy agent · \/work\/app\nHost: MacBook\nShould I run the migration on the staging database\?<\/span>/);
+  });
+
+  it("keeps a question without a line break as plain text", () => {
+    expect(render(asked())).toMatch(/text-ink"><bdi dir="auto">Should I apply the fix to the pricing page\?</);
+  });
+
+  it("names the reason when the host was removed, not that it closed without an answer", () => {
+    const closed = render(asked({ subtitle: SUBTITLE, answered: "host removed", dismissed: true }));
+    expect(closed).toContain("Closed: host removed");
+    expect(closed).not.toContain("Closed without an answer");
+  });
+});

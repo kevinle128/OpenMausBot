@@ -266,6 +266,30 @@ describe("PATCH /api/bots/:id toolsOff", () => {
   });
 });
 
+describe("PATCH /api/bots/:id paseoTools", () => {
+  it("starts off, switches on with true, clears with false, and refuses anything that is not a boolean", async () => {
+    const { store, bot, patch } = fixture();
+    expect(store.bot(bot.id)?.paseoTools).toBeUndefined();
+    expect((await patch(bot.id, { paseoTools: true })).status).toBe(200);
+    expect(store.bot(bot.id)?.paseoTools).toBe(true);
+    for (const value of ["yes", 1, null, []]) {
+      const refused = await patch(bot.id, { paseoTools: value });
+      expect([refused.status, refused.body.error]).toEqual([400, "paseoTools must be true or false"]);
+    }
+    expect(store.bot(bot.id)?.paseoTools).toBe(true);
+    expect((await patch(bot.id, { paseoTools: false })).status).toBe(200);
+    expect(store.bot(bot.id)?.paseoTools).toBeUndefined();
+  });
+
+  it("is not for a client session or a paired device to switch on", async () => {
+    const { store, bot, patch } = fixture();
+    const client = await patch(bot.id, { paseoTools: true }, { auth: { kind: "session", via: "bearer", scopes: ["client"], session: { id: "s-member", email: "member@example.com", label: "Front desk" } } as unknown as RequestAuth });
+    const paired = await patch(bot.id, { paseoTools: true }, { headers: { "x-openmausbot-companion": "1" } });
+    expect([client.status, paired.status]).toEqual([403, 403]);
+    expect(store.bot(bot.id)?.paseoTools).toBeUndefined();
+  });
+});
+
 describe("PATCH /api/bots/:id liveVoice", () => {
   it("gives one bot its own Live call voice, leaves the others on the app's, clears it, and refuses a voice that is not a Live one", async () => {
     const { store, bot, patch } = fixture();

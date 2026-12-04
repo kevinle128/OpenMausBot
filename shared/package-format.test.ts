@@ -198,6 +198,16 @@ describe("package v2 reader", () => {
     expect(error.message).toContain(sentence);
   });
 
+  it("lets a preset start its bot with the Paseo tools on, in a v2 file, and refuses anything but a boolean", () => {
+    const input = fixture("full-team.v2.json");
+    expect(parsePackageDocument(input).package.presets![0]!.bot.paseoTools).toBeUndefined();
+    input.package.presets[0].bot.paseoTools = true;
+    expect(input.version).toBe(2);
+    expect(parsePackageDocument(input).package.presets![0]!.bot.paseoTools).toBe(true);
+    input.package.presets[0].bot.paseoTools = "yes";
+    expect(refusal(input).code).toBe("invalid");
+  });
+
   it("keeps library packages to skills and presets", () => {
     const library = fixture("library-only.v2.json");
     expect(parsePackageDocument(library).package.agents).toEqual([]);

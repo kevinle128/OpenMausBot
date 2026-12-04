@@ -19,6 +19,7 @@ import { initialState, StoreContext, type AppState } from "@/state/store";
 import { closeInbox, currentInboxPanel, currentInbox, openInbox, readInboxLine, setInboxView } from "@/state/inbox";
 import type { InboxRow, InboxView } from "../../../shared/inbox";
 import { InboxPanel } from "./InboxPanel";
+import { formatAutoApproval } from "../../../server/paseo/auto-approval";
 import { answerKindOf, choicesLine, headlineOf, nextAfter, recommendedOf } from "./inbox-answer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -215,5 +216,18 @@ describe("a line read in full", () => {
     await click('[data-inbox-reading] [data-inbox-action="done"]');
     expect(server.calls).toContainEqual({ path: "/api/inbox/n1/done", method: "POST" });
     expect(currentInboxPanel().reading, "news was last in the list: the line above it opens").toBe("q2");
+  });
+
+  it("reads a Paseo auto-approval with the agent and its host, and keeps each line on its own line", async () => {
+    const text = formatAutoApproval({
+      agent: "Deploy agent @ MacBook", workspace: "/work/app", what: "git status --short", rule: "read-only-command",
+    } as Parameters<typeof formatAutoApproval>[0], 1);
+    setInboxView(placeView([{ ...news, id: "auto1", text }]));
+    await act(async () => { readInboxLine("auto1"); });
+    await mount();
+    const words = document.querySelector<HTMLElement>("[data-inbox-words]")!;
+    expect(words.textContent).toContain("Agent: Deploy agent @ MacBook");
+    expect(words.textContent).toContain("Luật: read-only-command");
+    expect(words.querySelectorAll("br")).toHaveLength(4);
   });
 });

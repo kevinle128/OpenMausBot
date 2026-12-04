@@ -1,6 +1,5 @@
 import type { PaseoPathInspection, PaseoPermissionRequest } from "./connection.ts";
-import { gitConfigRunsNoProgram } from "./git-config-check.ts";
-import { READ_ONLY_RULE, readOnlyCommand } from "./read-only-commands.ts";
+import { READ_ONLY_RULE, namedDir, readOnlyCommand } from "./read-only-commands.ts";
 import { words } from "./shell-words.ts";
 
 export type PermissionVerdict = "allow" | "ask" | "ambiguous";
@@ -15,7 +14,7 @@ export interface PermissionDecision {
 }
 
 /** What a request wants to do, as far as the rules can read it. */
-export type PermissionTarget = { kind: "command"; command: string } | { kind: "file"; filePath: string };
+export type PermissionTarget = { kind: "command"; command: string; /** The directory the tool call names for the shell, exactly as given, when it has the field at all. */ cwd?: string } | { kind: "file"; filePath: string };
 
 /** What the rules ask of the machine the agent works on: what a path is, without following a link. It rejects or answers
  * with an `error` when it cannot tell. */
@@ -34,8 +33,9 @@ export interface PermissionContext {
   regularFile?: (cwd: string | undefined, filePath: string) => boolean | Promise<boolean>;
   /** Set by `classifyPermission` while it works; not for callers. */
   hazard?: { hit: boolean };
-  /** Replaced by tests. Whether no git setting in this directory makes a read run another program. */
-  gitConfigSafe?: (dir: string | undefined) => boolean;
+  /** Whether no git setting in this directory, on the agent's machine, makes a read run another program. Without it, or when it
+   * cannot tell, no git step is allowed. */
+  gitConfigSafe?: (dir: string | undefined) => boolean | Promise<boolean>;
 }
 
 /** The hook of AgentKit puts this before a path it let the person approve once. */
@@ -101,7 +101,7 @@ async function inspect(context: PermissionContext, filePath: string): Promise<Pa
 /** True when anything (a file, a link, a pipe) is named exactly like this path, or when that cannot be told. A `..` step cannot
  * be told: the check folds it away by name, while the shell first follows a link named by the step before it. */
 async function literalExists(context: PermissionContext, filePath: string): Promise<boolean> {
-  if (filePath.split(/[\\/]/).includes("..")) return true;
+  if (filePath.split(/[\\/]/).includes("..") || context.cwd?.split(/[\\/]/).includes("..")) return true;
   const found = await inspect(context, filePath);
   return found === null || found.exists;
 }
@@ -129,7 +129,7 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
   const detail = request.detail;
   if (detail?.type === "shell") {
     const command = text(detail.command);
-    return command ? { kind: "command", command } : null;
+    return command ? { kind: "command", command, ...(typeof detail.cwd === "string" ? { cwd: detail.cwd } : {}) } : null;
   }
   if (detail?.type === "read") {
     const filePath = text(detail.filePath);
@@ -138,7 +138,7 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
   if (detail && detail.type !== "unknown" && detail.type !== "plain_text") return null;
   const input = request.input as Record<string, unknown> | undefined;
   const command = SHELL_TOOLS.has(request.name.toLowerCase()) ? text(input?.command) : undefined;
-  if (command) return { kind: "command", command };
+  if (command) return { kind: "command", command, ...(typeof input?.cwd === "string" ? { cwd: input.cwd } : {}) };
   if (/^read$/i.test(request.name)) {
     const filePath = text(input?.file_path) ?? text(input?.filePath) ?? text(input?.path);
     if (filePath) return { kind: "file", filePath };
@@ -148,7 +148,19 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
 
 type Step = { kind: "allow"; rule: string } | { kind: "filter" } | { kind: "ask"; rule: string };
 
-async function readsOnlyEnvFiles(tool: string, args: string[], context: PermissionContext): Promise<boolean> {
+const ABSOLUTE_PATH = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
+const WINDOWS_DRIVE = /^[A-Za-z]:/;
+
+function resolveInDir(dir: string | undefined, baseCwd: string | undefined, filePath: string): string | null {
+  if (filePath.startsWith("//") || (WINDOWS_DRIVE.test(filePath) && !ABSOLUTE_PATH.test(filePath))) return null;
+  const driveRelative = filePath.startsWith("/") && ((dir !== undefined && WINDOWS_DRIVE.test(dir)) || (baseCwd !== undefined && WINDOWS_DRIVE.test(baseCwd)));
+  if (!driveRelative && ABSOLUTE_PATH.test(filePath)) return filePath;
+  if (!dir) return null;
+  if (driveRelative) return WINDOWS_DRIVE.test(dir) ? `${dir.slice(0, 2)}${filePath}` : null;
+  return dir === baseCwd ? filePath : `${dir.replace(/[\\/]+$/, "")}/${filePath}`;
+}
+
+async function readsOnlyEnvFiles(tool: string, args: string[], context: PermissionContext, shellCwd: string | undefined): Promise<boolean> {
   const safe = SAFE_FLAGS[tool]!;
   const operands: string[] = [];
   for (const arg of args) {
@@ -164,13 +176,18 @@ async function readsOnlyEnvFiles(tool: string, args: string[], context: Permissi
   for (const file of files) {
     // The shell opens the literal argument, so a file or link really named like that must not slip through the prefix.
     if (file.startsWith(APPROVED_PREFIX)) {
-      if (await literalExists(context, file)) {
+      const literal = resolveInDir(shellCwd, context.cwd, file);
+      if (literal === null || (await literalExists(context, literal))) {
         if (context.hazard) context.hazard.hit = true;
         return false;
       }
-      if (!(await isRegularFile(context, file.slice(APPROVED_PREFIX.length)))) return false;
-    } else if (!isEnvFilePath(file) || !(await isEnvFile(context, file))) {
-      return false;
+      const stripped = resolveInDir(shellCwd, context.cwd, file.slice(APPROVED_PREFIX.length));
+      if (stripped === null || !(await isRegularFile(context, stripped))) return false;
+    } else {
+      const resolved = resolveInDir(shellCwd, context.cwd, file);
+      if (!isEnvFilePath(file) || resolved === null || !(await isEnvFile(context, resolved))) {
+        return false;
+      }
     }
   }
   return true;
@@ -196,9 +213,9 @@ function isPipeFilter(tool: string, args: string[]): boolean {
 }
 
 /** One command with no pipe or separator. */
-async function classifyStep(tokens: string[], context: PermissionContext): Promise<Step> {
+async function classifyStep(tokens: string[], context: PermissionContext, shellCwd: string | undefined): Promise<Step> {
   const [tool, ...args] = tokens as [string, ...string[]];
-  if (ENV_FILE_READERS.has(tool) && (await readsOnlyEnvFiles(tool, args, context))) {
+  if (ENV_FILE_READERS.has(tool) && (await readsOnlyEnvFiles(tool, args, context, shellCwd))) {
     return { kind: "allow", rule: args.some((arg) => arg.startsWith(APPROVED_PREFIX)) ? "approved-file-read-command" : "env-file-read-command" };
   }
   if (isPipeFilter(tool, args)) return { kind: "filter" };
@@ -211,17 +228,18 @@ async function classifyStep(tokens: string[], context: PermissionContext): Promi
  * read or a pipe filter after a pipe. Anything else is `ask`: the gatekeeper then lets Jev Guard judge it, except an
  * `ask` with `hazard` set, which only the person may allow.
  */
-async function classifyCommand(command: string, context: PermissionContext): Promise<PermissionDecision> {
-  const strict = await classifyStrictCommand(command, context);
+async function classifyCommand(command: string, context: PermissionContext, shellCwd: string | undefined, baseCwd: string | undefined): Promise<PermissionDecision> {
+  const strict = await classifyStrictCommand(command, context, shellCwd);
   if (strict.verdict !== "ask") return strict;
   const readOnly = await readOnlyCommand(command, {
-    cwd: context.cwd,
-    gitConfigSafe: context.gitConfigSafe ?? gitConfigRunsNoProgram,
+    cwd: shellCwd,
+    baseCwd,
+    gitConfigSafe: context.gitConfigSafe ?? (() => false),
     // The shell opens the name in the directory a leading `cd` moved to; an unknown directory cannot be checked.
     // The name is joined as text, so no `..` in it is folded away before the check.
     approvedExists: (dir, argument) => {
       if (!dir) return true;
-      return literalExists(context, dir === context.cwd ? argument : `${dir.replace(/\/+$/, "")}/${argument}`);
+      return literalExists(context, dir === context.cwd ? argument : `${dir.replace(/[\\/]+$/, "")}/${argument}`);
     },
     hazard: () => {
       if (context.hazard) context.hazard.hit = true;
@@ -230,7 +248,7 @@ async function classifyCommand(command: string, context: PermissionContext): Pro
   return readOnly ? { verdict: "allow", rule: READ_ONLY_RULE } : strict;
 }
 
-async function classifyStrictCommand(command: string, context: PermissionContext): Promise<PermissionDecision> {
+async function classifyStrictCommand(command: string, context: PermissionContext, shellCwd: string | undefined): Promise<PermissionDecision> {
   if (SHELL_SYNTAX.test(command)) return { verdict: "ask", rule: "shell-syntax" };
   const parts = command.split(SEPARATORS);
   const steps: Array<{ tokens: string[] | null; afterPipe: boolean }> = [];
@@ -239,11 +257,11 @@ async function classifyStrictCommand(command: string, context: PermissionContext
   }
   if (steps.some((step) => !step.tokens?.length)) return { verdict: "ask", rule: "unparseable-command" };
   if (steps.length === 1) {
-    const step = await classifyStep(steps[0]!.tokens!, context);
+    const step = await classifyStep(steps[0]!.tokens!, context, shellCwd);
     return step.kind === "allow" ? { verdict: "allow", rule: step.rule } : { verdict: "ask", rule: step.kind === "ask" ? step.rule : "other-command" };
   }
   for (const { tokens, afterPipe } of steps) {
-    const step = await classifyStep(tokens!, context);
+    const step = await classifyStep(tokens!, context, shellCwd);
     if (step.kind === "allow" || (step.kind === "filter" && afterPipe)) continue;
     return { verdict: "ask", rule: "compound-command" };
   }
@@ -265,6 +283,9 @@ export async function classifyPermission(
       : { verdict: "ask", rule: "other-file", hazard: true };
   }
   const hazard = { hit: false };
-  const decision = await classifyCommand(target.command, { ...context, hazard });
+  // Keep `context.cwd` as the agent's workspace root for `inspectPath`; track the shell's working directory separately.
+  const shellCwd = target.cwd !== undefined ? namedDir(target.cwd, context.cwd) : context.cwd;
+  const baseCwd = target.cwd !== undefined && WINDOWS_DRIVE.test(target.cwd) ? target.cwd : context.cwd;
+  const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd, baseCwd);
   return decision.verdict === "ask" && hazard.hit ? { ...decision, hazard: true } : decision;
 }

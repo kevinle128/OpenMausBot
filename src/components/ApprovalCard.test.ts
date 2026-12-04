@@ -909,3 +909,28 @@ describe("ApprovalCard MCP server changes", () => {
     expect(renderToStaticMarkup(createElement(ApprovalCard, { bot, message: turnOn("deny") }))).toContain("Cancelled");
   });
 });
+
+describe("ApprovalCard of a Paseo agent on a named host", () => {
+  const SUBTITLE = "Deploy agent · /work/app\nHost: MacBook\ngit push origin main";
+  const paseo = (extra: Partial<NonNullable<Message["card"]>> = {}): Message => ({
+    id: "paseo-card", role: "bot", kind: "options", at: 1,
+    card: { title: "A Paseo agent needs your approval", subtitle: SUBTITLE, options: ["Allow", "Deny"], requestId: "r-paseo", tool: "Bash", ...extra },
+  });
+
+  it("keeps the Host line on its own line in the settled chip", () => {
+    const line = renderToStaticMarkup(createElement(ApprovalCard, { message: paseo({ answered: "allow", dismissed: true }) }));
+    expect(line).toMatch(/whitespace-pre-line[^>]*>Deploy agent · \/work\/app\nHost: MacBook\ngit push origin main</);
+  });
+
+  it("leaves a one-line command in the same single-line chip", () => {
+    const line = renderToStaticMarkup(createElement(ApprovalCard, { message: paseo({ subtitle: "git status", answered: "allow", dismissed: true }) }));
+    expect(line).toContain('<span class="truncate">git status</span>');
+    expect(line).not.toContain("whitespace-pre-line");
+  });
+
+  it("names the reason when the host was removed, not Denied", () => {
+    const line = renderToStaticMarkup(createElement(ApprovalCard, { message: paseo({ answered: "host removed", dismissed: true }) }));
+    expect(line).toContain("· Closed: host removed");
+    expect(line).not.toContain("Denied");
+  });
+});

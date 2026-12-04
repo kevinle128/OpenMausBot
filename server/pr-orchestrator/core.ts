@@ -320,7 +320,8 @@ export function createOrchestratorCore(deps: CoreOptions): OrchestratorCore {
   }
 
   function onCreated({ pr, owner }: { pr: { provider: Provider; repo: string; number: number; url: string }; owner: Owner }): void {
-    if (store.getPr(makePrKey(pr.provider, pr.repo, pr.number))?.owner?.agentId === owner.agentId) return;
+    const saved = store.getPr(makePrKey(pr.provider, pr.repo, pr.number))?.owner;
+    if (saved?.agentId === owner.agentId && saved.hostId === owner.hostId) return;
     try {
       parts.pm.bindOwner(owner, pr);
     } catch (error) {

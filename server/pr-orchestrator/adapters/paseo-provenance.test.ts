@@ -29,7 +29,7 @@ function setup(timelines: Record<string, PaseoTimelineItem[]> = {}, opts: { enab
     },
   });
   const book = createAgentBook(connection as never, now);
-  const provenance = createProvenance({ connection: connection as never, book, log: line => logs.push(line), now, gitlabHosts: () => ["git.oceanlabs.dev"], enabled: opts.enabled, scanDelayMs: 1 });
+  const provenance = createProvenance({ connection: connection as never, book, hostId: () => "srv-test", log: line => logs.push(line), now, gitlabHosts: () => ["git.oceanlabs.dev"], enabled: opts.enabled, scanDelayMs: 1 });
   const reports: Created[] = [];
   const watch = () => provenance.watch(report => reports.push(report));
   if (opts.watch !== false) watch();
@@ -55,6 +55,15 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 25));
 const prRef = (url: string | null): PrRef => ({ key: "k" as never, provider: "github", repo: "acme/widgets", number: 42, url, headSha: null, branch: null, baseRef: null });
 
 describe("PR provenance", () => {
+  it("logs a timeline that cannot be read without the daemon's own text", async () => {
+    const t = setup({});
+    t.connection.timelineTail = async () => { throw new Error("ws://10.0.0.5:6767 refused password=hunter2"); };
+    await t.turn("a");
+    const line = t.logs.find(entry => entry.includes("could not be read"));
+    expect(line).toBe("pr-orchestrator: the timeline of agent a could not be read");
+    expect(t.logs.join("\n")).not.toContain("hunter2");
+  });
+
   it("binds a PR that gh pr create printed to the root of the agent chain", async () => {
     const t = setup({ grandchild: [created()] });
     t.see("root");
@@ -62,7 +71,7 @@ describe("PR provenance", () => {
     await t.turn("grandchild", { parent: "child" });
     expect(t.reports).toHaveLength(1);
     expect(t.reports[0]!.pr).toEqual({ provider: "github", repo: "acme/widgets", number: 42, url: GH_URL });
-    expect(t.reports[0]!.owner).toMatchObject({ runtime: "paseo", hostId: "local", agentId: "root", workspaceId: "ws-root", harness: "claude", model: "opus", cwd: "/work/root", boundBy: "provenance" });
+    expect(t.reports[0]!.owner).toMatchObject({ runtime: "paseo", hostId: "srv-test", agentId: "root", workspaceId: "ws-root", harness: "claude", model: "opus", cwd: "/work/root", boundBy: "provenance" });
   });
 
   it("binds a merge request that glab mr create printed", async () => {

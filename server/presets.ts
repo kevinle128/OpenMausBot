@@ -1,4 +1,4 @@
-// A preset is an allowlist (persona, looks, playbooks, skills, notes): nothing it says can widen what a bot may do.
+// A preset is an allowlist (persona, looks, playbooks, skills, notes, and whether the Paseo tools start on): nothing else it says can widen what a bot may do.
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -370,7 +370,7 @@ export function applyPresetToBot(botId: string, resolved: ResolvedPreset, deps: 
     ...(org && row.ref ? { ref: row.ref } : {}),
     ...(org && row.sha256 ? { sha256: row.sha256 } : {}),
   };
-  deps.store.patchBot(botId, { installedPackage: installed, ...(playbooks.length ? { playbooks } : {}) });
+  deps.store.patchBot(botId, { installedPackage: installed, ...(playbooks.length ? { playbooks } : {}), ...(preset.bot.paseoTools === true ? { paseoTools: true } : {}) });
   const skills: string[] = [];
   for (const name of preset.skills ?? []) {
     const skill = resolved.skills.find((candidate) => candidate.name === name);

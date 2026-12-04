@@ -49,9 +49,9 @@ function fixture() {
     vault, dataDir: dir, approvals, paseoBot: () => ({ id: PASEO_BOT_ID, name: "Paseo", threadId: "thread-paseo" }),
     history: (entry) => history.push(entry), botExists: (id) => id === "bot-1", log: (message) => logs.push(message), now: () => clock, httpFetch,
   });
+  const notifier = { approved: async (approved: ApprovedSecret) => (told.push(approved), { result: "sent" as const, agent: { agentId: approved.agentId ?? "", title: "Deploy agent", cwd: "/work/site" } }) };
   service.attach({
-    agents: { get: (id) => agents.get(id) },
-    notifier: { approved: async (approved) => (told.push(approved), { result: "sent" as const, agent: { agentId: approved.agentId ?? "", title: "Deploy agent", cwd: "/work/site" } }) },
+    find: (id) => { const agent = agents.get(id); return agent ? { hostId: "h1", hostLabel: "Home", agent, notifier } : null; },
   });
   const save = (name: string, bots: "all" | string[], value = SECRET) => vault.saveSecret({ name, value, source: "settings", bots, profile: { allowedHosts: HOSTS } });
   /** One fetch of the secret as a bearer token; what comes back is the value the destination received. */
@@ -127,7 +127,7 @@ describe("a secret in the Vault", () => {
     expect(f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1", agentLabel: "claude", cwd: "/elsewhere" }) }, agent)).toEqual({ status: "granted" });
     await f.service.idle();
     expect(f.told).toEqual([{ ref: "API_KEY", vault: "omb", by: "omb", agentId: "a1" }]);
-    expect(f.history[0]).toMatchObject({ agent: "Deploy agent", workspace: "/work/site", rule: "omb-vault-secret" });
+    expect(f.history[0]).toMatchObject({ agent: "Deploy agent @ Home", workspace: "/work/site", rule: "omb-vault-secret" });
     expect(f.history[0]!.what).toContain("đã báo agent");
   });
 
@@ -196,13 +196,13 @@ describe("a ref missing from the Vault", () => {
     expect(f.cards).toHaveLength(1);
     const card = f.cards[0]!;
     expect(card).toMatchObject({ threadId: "thread-paseo", tool: "omb secrets request", allowLabel: "Allow 24h", title: "A Paseo agent asks to run a program with a secret" });
-    expect(card.subtitle).toBe("API_KEY · agent Deploy agent · ship the site\nWorkspace: /work/site\nOnly for /usr/bin/curl, in the variable TOKEN\nThe secret is not in the Vault yet, so the person was asked; it has to be added in OpenMausBot first.");
+    expect(card.subtitle).toBe("API_KEY · agent Deploy agent @ Home · ship the site\nWorkspace: /work/site\nOnly for /usr/bin/curl, in the variable TOKEN\nThe secret is not in the Vault yet, so the person was asked; it has to be added in OpenMausBot first.");
     expect(f.told).toEqual([]);
     f.answer(0, "allow");
     await f.service.idle();
     expect(f.told).toEqual([{ ref: "API_KEY", vault: "omb", program: "/usr/bin/curl", agentId: "a1" }]);
     expect(f.told[0]).not.toHaveProperty("by");
-    expect(formatAutoApproval(f.history[0]!, 1)).toMatch(/^✓ Bạn đã duyệt\nAgent: Deploy agent\nWorkspace: \/work\/site\nViệc: cấp quyền chạy \/usr\/bin\/curl với bí mật API_KEY trong biến TOKEN, mục đích: ship the site, 24h · đã báo agent$/);
+    expect(formatAutoApproval(f.history[0]!, 1)).toMatch(/^✓ Bạn đã duyệt\nAgent: Deploy agent @ Home\nWorkspace: \/work\/site\nViệc: cấp quyền chạy \/usr\/bin\/curl với bí mật API_KEY trong biến TOKEN, mục đích: ship the site, 24h · đã báo agent$/);
     f.save("API_KEY", [], SECRET);
     expect(call()).toEqual([{ var: "TOKEN", ref: "API_KEY", value: SECRET }]);
     expect(f.service.admin.pending()).toEqual([]);
@@ -523,13 +523,24 @@ describe("answers from the person", () => {
   });
 });
 
+type HostSide = { id: string; label: string; agents: { get(id: string): unknown }; notifier: unknown };
+const portOf = (...sides: HostSide[]) => ({
+  find: (agentId: string) => {
+    for (const side of sides) {
+      const agent = side.agents.get(agentId);
+      if (agent) return { hostId: side.id, hostLabel: side.label, agent, notifier: side.notifier };
+    }
+    return null;
+  },
+}) as never;
+
 describe("with the real notifier", () => {
   it("sends the agent exactly the omb notice with the by-OMB line, to the named agent only", async () => {
     const f = fixture();
     const connection = Object.assign(new EventEmitter(), { sendMessage: vi.fn(async () => {}), recentShellCommands: vi.fn(async () => []) });
     const agents = createLiveAgents(connection as never);
     const notifier = createApprovalNotifier({ connection: connection as never, agents, log: () => {}, now: () => clock });
-    f.service.attach({ agents, notifier });
+    f.service.attach(portOf({ id: "h1", label: "Home", agents, notifier }));
     connection.emit("agentUpdate", { id: "a1", status: "idle", title: "Deploy agent", cwd: "/work/site", updatedAt: new Date(clock).toISOString() });
     connection.emit("agentUpdate", { id: "a2", status: "idle", title: "Other", cwd: "/x", updatedAt: new Date(clock).toISOString() });
     f.save("API_KEY", [PASEO_BOT_ID]);
@@ -540,7 +551,7 @@ describe("with the real notifier", () => {
     await f.service.idle();
     expect(connection.sendMessage).toHaveBeenCalledTimes(1);
     expect(connection.sendMessage).toHaveBeenCalledWith("a1", `already approved omb secrets: API_KEY\n\n${BY_OMB_LINE}`);
-    expect(f.history[0]).toMatchObject({ agent: "Deploy agent", workspace: "/work/site" });
+    expect(f.history[0]).toMatchObject({ agent: "Deploy agent @ Home", workspace: "/work/site" });
     notifier.stop();
     agents.stop();
   });
@@ -560,7 +571,7 @@ describe("with the real notifier", () => {
     const connection = Object.assign(new EventEmitter(), { sendMessage: vi.fn(async () => {}), recentShellCommands: vi.fn(async () => ["omb secrets get API_KEY"]) });
     const agents = createLiveAgents(connection as never);
     const notifier = createApprovalNotifier({ connection: connection as never, agents, log: () => {}, now: () => clock });
-    f.service.attach({ agents, notifier });
+    f.service.attach(portOf({ id: "h1", label: "Home", agents, notifier }));
     connection.emit("agentUpdate", { id: "a2", status: "idle", title: "Other", cwd: "/x", updatedAt: new Date(clock).toISOString() });
     f.save("API_KEY", [PASEO_BOT_ID]);
     await f.release("API_KEY", asker());
@@ -575,10 +586,102 @@ describe("without the Paseo bridge", () => {
   it("still decides, opens cards and writes history, and tells nobody", async () => {
     const f = fixture();
     f.save("API_KEY", [PASEO_BOT_ID]);
-    const detach = f.service.attach({ agents: { get: () => undefined }, notifier: { approved: async () => ({ result: "none" as const }) } });
+    const detach = f.service.attach({ find: () => null });
     detach();
     expect(await f.release("API_KEY", asker())).toBe(SECRET);
     await f.service.idle();
     expect(f.history[0]!.what).not.toContain("đã báo agent");
+  });
+});
+
+describe("with agents on several hosts", () => {
+  /** One host's connection with its own live agents and notifier, as the bridge builds them. */
+  function side(id: string, label: string, listed: string[]) {
+    const connection = Object.assign(new EventEmitter(), { sendMessage: vi.fn(async () => {}), recentShellCommands: vi.fn(async () => []) });
+    const agents = createLiveAgents(connection as never);
+    const notifier = createApprovalNotifier({ connection: connection as never, agents, log: () => {}, now: () => clock });
+    const show = (agentId: string) => connection.emit("agentUpdate", { id: agentId, status: "idle", title: `Agent on ${label}`, cwd: `/work/${label}`, updatedAt: new Date(clock).toISOString() });
+    for (const agentId of listed) show(agentId);
+    return { id, label, agents, notifier, connection, show, hide: (agentId: string) => connection.emit("agentRemoved", agentId) };
+  }
+  const stop = (...sides: Array<ReturnType<typeof side>>) => sides.forEach((one) => { one.notifier.stop(); one.agents.stop(); });
+
+  it("tells the agent on the host that lists it, and names that host on the card and the line", async () => {
+    const f = fixture();
+    const a = side("a", "Home", ["a2"]);
+    const b = side("b", "Office", ["a1"]);
+    f.service.attach(portOf(a, b));
+    f.save("API_KEY", [PASEO_BOT_ID]);
+    f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1", purpose: "other" }) }, agent);
+    await f.service.idle();
+    expect(b.connection.sendMessage).toHaveBeenCalledWith("a1", `already approved omb secrets: API_KEY\n\n${BY_OMB_LINE}`);
+    expect(a.connection.sendMessage).not.toHaveBeenCalled();
+    expect(f.history.at(-1)).toMatchObject({ agent: "Agent on Office @ Office" });
+    expect(f.history.at(-1)!.what).toContain("đã báo agent");
+    stop(a, b);
+  });
+
+  it("names the host on the card of a request from an agent a host lists", async () => {
+    const f = fixture();
+    const b = side("b", "Office", ["a1"]);
+    f.service.attach(portOf(b));
+    await refusalOf(() => f.release("API_KEY", asker({ agentId: "a1" })));
+    expect(f.cards[0]!.subtitle.split("\n")[0]).toContain("agent Agent on Office @ Office");
+    stop(b);
+  });
+
+  it("tells nobody when no host lists the agent any more at approval, and the Inbox line says so without saying it told the agent", async () => {
+    const f = fixture();
+    const a = side("a", "Home", ["a1"]);
+    f.service.attach(portOf(a));
+    f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1" }) }, agent);
+    a.hide("a1");
+    f.answer(0, "allow");
+    await f.service.idle();
+    expect(a.connection.sendMessage).not.toHaveBeenCalled();
+    expect(f.history.at(-1)!.what).toContain("agent không còn trên host nào đang chạy, chưa báo");
+    expect(f.history.at(-1)!.what).not.toContain("đã báo agent");
+    stop(a);
+  });
+
+  it("does not say the agent was told when sending the notice failed", async () => {
+    const f = fixture();
+    f.service.attach({ find: () => ({ hostId: "h1", hostLabel: "Home", agent: { id: "a1", title: "Deploy agent", cwd: "/work/site", status: "idle" }, notifier: { approved: async () => ({ result: "failed" as const, agent: { agentId: "a1", title: "Deploy agent", cwd: "/work/site" } }) } }) });
+    f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1" }) }, agent);
+    f.answer(0, "allow");
+    await f.service.idle();
+    expect(f.history.at(-1)!.what).toContain("gửi báo agent lỗi");
+    expect(f.history.at(-1)!.what).not.toContain("đã báo agent");
+  });
+
+  it.each([
+    ["is waiting for the agent to be idle", { result: "queued" as const, agent: { agentId: "a1", title: "Deploy agent", cwd: "/work/site" } }, "chờ agent rảnh để báo"],
+    ["was told already", { result: "none" as const, agent: { agentId: "a1", title: "Deploy agent", cwd: "/work/site" } }, "không báo lại"],
+  ])("does not say the agent was told when the notice %s", async (_name, outcome, expected) => {
+    const f = fixture();
+    f.service.attach({ find: () => ({ hostId: "h1", hostLabel: "Home", agent: { id: "a1", title: "Deploy agent", cwd: "/work/site", status: "running" }, notifier: { approved: async () => outcome } }) });
+    f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1" }) }, agent);
+    f.answer(0, "allow");
+    await f.service.idle();
+    expect(f.history.at(-1)!.what).toContain(expected);
+    expect(f.history.at(-1)!.what).not.toContain("đã báo agent");
+  });
+
+  it("writes one history line for each host when the same agent id, ref, purpose and program are approved on two hosts", async () => {
+    const f = fixture();
+    const a = side("a", "Home", ["a1"]);
+    const b = side("b", "Office", []);
+    f.service.attach(portOf(a, b));
+    f.save("API_KEY", [PASEO_BOT_ID]);
+    f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1" }) }, agent);
+    await f.service.idle();
+    a.hide("a1");
+    b.show("a1");
+    f.service.request({ ref: "API_KEY", asker: asker({ agentId: "a1", fingerprint: `sha256:${"b".repeat(64)}` }) }, agent);
+    await f.service.idle();
+    const keys = f.history.filter((line) => !line.answer).map((line) => line.key);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+    stop(a, b);
   });
 });

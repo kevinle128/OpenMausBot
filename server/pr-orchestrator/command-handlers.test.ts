@@ -23,6 +23,8 @@ interface Setup {
   ctx: (patch?: Partial<CommandContext>, record?: PrRecord | null) => CommandContext;
   forge: { details?: ForgePort["details"]; merge?: ForgePort["merge"] };
   resolvers: OwnerResolver[];
+  /** The owner the store holds now, as `currentOwner` reads it. */
+  stored: Owner | null;
 }
 
 function setup(doc: Record<string, unknown> = {}): Setup {
@@ -30,7 +32,7 @@ function setup(doc: Record<string, unknown> = {}): Setup {
   h.send(ev.opened());
   const runtime = fakeRuntime();
   const recording = recordingPorts();
-  const state: Setup = { runtime, calls: recording.calls, bound: [], forge: {}, resolvers: [], ctx: () => { throw new Error("unset"); } };
+  const state: Setup = { runtime, calls: recording.calls, bound: [], forge: {}, resolvers: [], stored: null, ctx: () => { throw new Error("unset"); } };
   const forge = (provider: "github" | "gitlab"): ForgePort => ({
     ...recording.ports.forge[provider],
     details: pr => (state.forge.details ?? recording.ports.forge[provider].details)(pr),
@@ -43,7 +45,7 @@ function setup(doc: Record<string, unknown> = {}): Setup {
   const config = orchestratorConfigSchema.parse({ enabled: true, ...doc });
   state.ctx = (patch = {}, record = h.record()) => ({
     record, config: resolveForRepo(config, "github", "acme/widgets"), now: h.clock.now(), ports,
-    bindOwner: owner => { state.bound.push(owner); }, installed: ALL_ON, subjectLabel: record ? `${record.repo}#${record.number}` : "thread:t1",
+    bindOwner: owner => { state.bound.push(owner); return owner; }, currentOwner: () => state.stored, installed: ALL_ON, subjectLabel: record ? `${record.repo}#${record.number}` : "thread:t1",
     mergeSha: SHA_B, log: line => h.logs.push(line), wait: { portSeconds: 60, forgeSeconds: 30 }, ...patch,
   });
   return state;
@@ -68,6 +70,30 @@ const merge = (head = SHA_A): CommandPayload => ({ type: "Merge", method: "squas
 const run = (type: keyof typeof handlers, c: CommandRecord, ctx: CommandContext): Promise<CommandResult | CommandWait> => handlers[type](c, ctx);
 
 describe("command handlers", () => {
+  it("tells an owner that was bound while every resolver answered next", async () => {
+    const s = setup();
+    const bound: Owner = { ...FAKE_OWNER, agentId: "bound-meanwhile" };
+    s.resolvers.push({ name: "slow", resolve: async () => { s.stored = bound; return "next"; } });
+    expect(await run("TellOwner", command(tell()), s.ctx())).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.sent.map(one => one.owner.agentId)).toEqual(["bound-meanwhile"]);
+  });
+
+  it("logs a failing resolver by its name and never by the text of its error", async () => {
+    const s = setup();
+    s.resolvers.push({ name: "daemon", resolve: async () => { throw new Error("ws://10.0.0.5:6767 refused password=hunter2"); } });
+    expect(await run("TellOwner", command(tell()), s.ctx())).toEqual({ outcome: "skipped", reason: "owner not found" });
+    expect(h.logs.join("\n")).toContain("owner resolver daemon failed");
+    expect(h.logs.join("\n")).not.toContain("hunter2");
+  });
+
+  it("tells the owner in force when another owner was saved while the resolver ran", async () => {
+    const s = setup();
+    const saved: Owner = { ...FAKE_OWNER, agentId: "saved" };
+    s.resolvers.push({ name: "slow", resolve: async () => ({ ...FAKE_OWNER, agentId: "found", boundBy: "backfill" }) });
+    expect(await run("TellOwner", command(tell()), s.ctx({ bindOwner: () => saved }))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.sent.map(one => one.owner.agentId)).toEqual(["saved"]);
+  });
+
   it("records not installed for every port that is switched off, before any other check", async () => {
     const s = setup();
     const off: CommandContext["installed"] = { forge: () => false, notifier: false, runtime: false };
@@ -109,7 +135,7 @@ describe("command handlers", () => {
     expect(seen).toEqual(["passes", "finds"]);
     expect(s.bound).toEqual([FAKE_OWNER]);
     expect(s.runtime.sent).toHaveLength(1);
-    expect(h.logs.some(line => line.includes("throws") && line.includes("search failed"))).toBe(true);
+    expect(h.logs.some(line => line.includes("owner resolver throws failed: Error"))).toBe(true);
   });
 
   it("lets a resolver that cannot reach its port make the command wait", async () => {
@@ -190,7 +216,9 @@ describe("command handlers", () => {
       labels: { "omb.command": first.id, "omb.pr": "acme/widgets#1" },
     });
     expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx())).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned[0]).toMatchObject({ hostId: FAKE_OWNER.hostId });
     expect(s.runtime.spawned[1]).toMatchObject({ cwd: "/work/default", workspaceId: null, harness: "codex", model: null });
+    expect(s.runtime.spawned[1]).not.toHaveProperty("hostId");
   });
 
   it("skips a new agent when no folder or harness is known", async () => {
@@ -199,6 +227,32 @@ describe("command handlers", () => {
     const withFolder = setup({ agents: { newAgent: { cwd: "/work/default" } } });
     expect(await run("RunInstruction", command(instruct("new-agent")), withFolder.ctx())).toEqual({ outcome: "skipped", reason: "no harness for a new agent" });
     expect(withFolder.runtime.spawned).toEqual([]);
+  });
+
+  it("keeps a dead owner's folder, harness and hostId when spawning a replacement, and ignores foreign runtimes", async () => {
+    const s = setup({ agents: { newAgent: { cwd: "/work/default" } } });
+    s.runtime.alive = false;
+    const deadOwned = { ...h.record(), owner: FAKE_OWNER };
+    expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx({}, deadOwned))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned[0]).toMatchObject({ hostId: FAKE_OWNER.hostId, cwd: "/work/owner", workspaceId: null, harness: "claude", model: "opus" });
+
+    const foreignOwned = { ...h.record(), owner: { ...FAKE_OWNER, runtime: "other" } };
+    expect(await run("RunInstruction", command(instruct("new-agent", { harness: "codex" })), s.ctx({}, foreignOwned))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned[1]).toMatchObject({ cwd: "/work/default", workspaceId: null, harness: "codex" });
+    expect(s.runtime.spawned[1]).not.toHaveProperty("hostId");
+
+    // A non-Paseo runtime with hostId "local" spawns normally without hitting the legacy Paseo shortcut.
+    const otherLocal = { ...h.record(), owner: { ...FAKE_OWNER, runtime: "other", hostId: "local" } };
+    const otherPorts = { ...s.ctx().ports, runtime: { ...s.runtime.port, runtime: "other" } };
+    expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx({ ports: otherPorts }, otherLocal))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned[2]).toMatchObject({ hostId: "local", cwd: "/work/owner", harness: "claude" });
+
+    // A Paseo runtime with legacy hostId "local" delegates once and does not fall through to a second spawn.
+    const paseoLocal = { ...h.record(), owner: { ...FAKE_OWNER, runtime: "paseo", hostId: "local" } };
+    const paseoPorts = { ...s.ctx().ports, runtime: { ...s.runtime.port, runtime: "paseo" } };
+    expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx({ ports: paseoPorts }, paseoLocal))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned).toHaveLength(4);
+    expect(s.runtime.spawned[3]).toMatchObject({ hostId: "local", cwd: "", harness: "" });
   });
 
   it("tells the owner for an instruction to the owner", async () => {

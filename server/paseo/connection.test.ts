@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { PaseoConnection, RESPONDED_TTL_MS, type PaseoClientPort, type PaseoConnectionOptions } from "./connection.ts";
-import { paseoMcpServerEntry, paseoMcpUrl } from "./mcp-config.ts";
 
 type Status = Parameters<Parameters<PaseoClientPort["subscribeConnectionStatus"]>[0]>[0];
 type Observer = Parameters<ReturnType<PaseoClientPort["observeAgents"]>["subscribe"]>[0];
@@ -10,6 +9,7 @@ class FakeClient implements PaseoClientPort {
   observer: Observer | null = null;
   responses: [string, string][] = [];
   closed = false;
+  getLastServerInfoMessage?(): { serverId: string } | null;
   private listener: ((status: Status) => void) | null = null;
 
   async connect() {
@@ -155,11 +155,83 @@ describe("PaseoConnection", () => {
   });
 });
 
-describe("Paseo MCP entry", () => {
-  it("points at the daemon's /mcp/agents and adds a bearer only for a password", () => {
-    expect(paseoMcpUrl("ws://127.0.0.1:6767/ws")).toBe("http://127.0.0.1:6767/mcp/agents");
-    expect(paseoMcpServerEntry()).toEqual({ type: "http", url: "http://127.0.0.1:6767/mcp/agents" });
-    expect(paseoMcpServerEntry({ daemonPassword: "pw" }).headers).toEqual({ Authorization: "Bearer pw" });
+describe("PaseoConnection restart and host facts", () => {
+  it("waits longer between fresh clients while the daemon keeps failing, and never gives up", async () => {
+    const attempts: number[] = [];
+    const connection = new PaseoConnection({
+      createClient: () => {
+        attempts.push(Date.now());
+        const client = new FakeClient();
+        client.connect = async () => { throw new Error("refused"); };
+        return client;
+      },
+      restartBackoffMs: { base: 20, max: 40 },
+    });
+    connection.start();
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    await connection.stop();
+    expect(attempts.length).toBeGreaterThanOrEqual(3);
+    expect(attempts.length).toBeLessThanOrEqual(6);
+    expect(attempts[1]! - attempts[0]!).toBeGreaterThanOrEqual(18);
+    expect(attempts[2]! - attempts[1]!).toBeGreaterThanOrEqual(36);
+  });
+
+  it("reports the daemon's own id once connected", async () => {
+    const client = new FakeClient();
+    client.getLastServerInfoMessage = () => ({ serverId: "srv-1" });
+    const { connection } = await connected(client);
+    expect(connection.serverId).toBe("srv-1");
+    await connection.stop();
+  });
+
+  it("keeps the last failure until a connect clears it", async () => {
+    const clients: FakeClient[] = [];
+    const connection = new PaseoConnection({
+      createClient: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      restartBackoffMs: { base: 30, max: 30 },
+    });
+    connection.start();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(connection.lastError).toBeNull();
+    clients[0]!.authFailureReason = "incorrect_password";
+    clients[0]!.status({ status: "disconnected", reason: "Incorrect password" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(connection.lastError).toContain("incorrect_password");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(connection.lastError).toBeNull();
+    await connection.stop();
+  });
+});
+
+describe("PaseoConnection unreachable daemon", () => {
+  it.each(["connect ECONNREFUSED 10.0.0.5:6767", "connect EHOSTUNREACH 10.0.0.5:6767", "getaddrinfo ENOTFOUND laptop.local"])("reports %s as unreachable, never keeps the raw text and keeps trying", async (reason) => {
+    const client = new FakeClient();
+    const connection = new PaseoConnection({ createClient: () => client, restartBackoffMs: { base: 1, max: 2 } });
+    connection.start();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    client.status({ status: "disconnected", reason });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(connection.connected).toBe(false);
+    expect(connection.lastErrorCode).toBe("unreachable");
+    expect(connection.lastError).toBe("unreachable");
+    expect(JSON.stringify([connection.lastError, connection.lastErrorCode])).not.toContain("10.0.0.5");
+    client.status({ status: "connected" });
+    expect(connection.lastErrorCode).toBeNull();
+    await connection.stop();
+  });
+
+  it("leaves another disconnect reason without a failure code", async () => {
+    const client = new FakeClient();
+    const connection = new PaseoConnection({ createClient: () => client, restartBackoffMs: { base: 1, max: 2 } });
+    connection.start();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    client.status({ status: "disconnected", reason: "lost" });
+    expect(connection.lastErrorCode).toBeNull();
+    await connection.stop();
   });
 });
 
@@ -246,6 +318,48 @@ describe("PaseoConnection.agentContext", () => {
       await expect(connection.inspectPath("/work", "a")).rejects.toThrow("Message validation failed");
       await connection.stop();
     });
+  });
+});
+
+describe("PaseoConnection checkReadonlyGit", () => {
+  const withCheck = () => new FakeClient() as FakeClient & { checkReadonlyGit?: PaseoClientPort["checkReadonlyGit"] };
+
+  it("asks the daemon about the agent's directory and returns its answer", async () => {
+    const client = withCheck();
+    const calls: unknown[] = [];
+    client.checkReadonlyGit = async (cwd, options) => {
+      calls.push([cwd, options]);
+      return { cwd, safe: false, reason: "core.pager is set", requestId: "q1" };
+    };
+    const { connection } = await connected(client);
+    expect(await connection.checkReadonlyGit("/work", { requestId: "q1" })).toEqual({ cwd: "/work", safe: false, reason: "core.pager is set", requestId: "q1" });
+    expect(calls).toEqual([["/work", { requestId: "q1", timeout: 2_000 }]]);
+    await connection.stop();
+  });
+
+  it("rejects when the daemon is not connected or the client does not know the request", async () => {
+    await expect(new PaseoConnection({ createClient: () => new FakeClient() }).checkReadonlyGit("/work")).rejects.toThrow("not connected");
+    const { connection } = await connected(new FakeClient());
+    await expect(connection.checkReadonlyGit("/work")).rejects.toThrow("cannot check a git directory");
+    await connection.stop();
+  });
+
+  it("rejects when the daemon does not answer in time, even if the client keeps waiting", async () => {
+    const client = withCheck();
+    client.checkReadonlyGit = () => new Promise(() => {});
+    const { connection } = await connected(client, { inspectTimeoutMs: 20 });
+    await expect(connection.checkReadonlyGit("/work")).rejects.toThrow("did not answer");
+    await connection.stop();
+  });
+
+  it("passes the failure of a daemon that does not know the request", async () => {
+    const client = withCheck();
+    client.checkReadonlyGit = async () => {
+      throw new Error("Message validation failed");
+    };
+    const { connection } = await connected(client);
+    await expect(connection.checkReadonlyGit("/work")).rejects.toThrow("Message validation failed");
+    await connection.stop();
   });
 });
 

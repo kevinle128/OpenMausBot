@@ -14,6 +14,8 @@ const PASEO_BOT_NAME = "Paseo";
 const SUBTITLE_CHARS = 600;
 const MAX_QUESTION_CHOICES = 6;
 const MAX_CHOICE_CHARS = 120;
+/** An absolute path with no empty, `.` or `..` segment, no trailing slash and no `~`. */
+const PLAIN_DIRECTORY = /^(?:\/|(?:\/(?!\.{1,2}(?:\/|$))[^/~]+)+)$/;
 /** The one button of a question card the person cannot answer here: the agent's question stays in Paseo. */
 export const ANSWER_IN_PASEO = "Answer in Paseo";
 /** Paseo puts this label on an agent that another agent created. */
@@ -32,7 +34,9 @@ export function ensurePaseoBot(store: Pick<Store, "bot" | "createBot">): BotReco
 type DeciderPort = Pick<Decider, "ask">;
 
 export interface PaseoGatekeeperDeps {
-  connection: Pick<PaseoConnection, "on" | "off" | "respondToPermission" | "inspectPath">;
+  connection: Pick<PaseoConnection, "on" | "off" | "respondToPermission" | "inspectPath" | "checkReadonlyGit"> & Partial<Pick<PaseoConnection, "connected">>;
+  /** The host this gatekeeper serves. Its label is read when a card or a line is written, so a rename shows at once. */
+  host: { id: string; label(): string };
   store: Pick<Store, "bot" | "createBot" | "messagesFor" | "patchMessage" | "appendMessage">;
   approvals: ExternalApprovals;
   decider: DeciderPort;
@@ -52,12 +56,15 @@ const oneLine = (value: string, max: number): string => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
-/** Decides each permission a Paseo agent asks for: lets an env-file read and a read-only shell command go, and puts
- * everything else on a card in the Paseo conversation. Returns a function that stops listening. */
-export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
+/** Decides each permission a Paseo agent on one host asks for: lets an env-file read and a read-only shell command go, and puts
+ * everything else on a card in the Paseo conversation. Returns a function that stops listening; given a reason, it also closes
+ * the cards it still has open with that reason. */
+export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?: string) => void {
   const { connection, store, approvals, decider } = deps;
   const stages = new Map<string, Stage>();
-  const keyOf = (agentId: string, requestId: string) => `${agentId}/${requestId}`;
+  let stopped = false;
+  const hostId = deps.host.id;
+  const keyOf = (agentId: string, requestId: string) => `${hostId}/${agentId}/${requestId}`;
 
   const paseoBot = () => ensurePaseoBot(store);
 
@@ -73,6 +80,28 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
     // The card and the lock-screen notice leave this process's trust boundary; a command can carry a key inline.
     const what = redactSecretsInText(shown);
     return { label: agent.title?.trim() || agent.id.slice(0, 8), what };
+  }
+
+  /** Answers on this host's own daemon. A host that is away cannot take the answer now: the card then closes and says so. */
+  async function answerOnHost(agentId: string, requestId: string, response: Parameters<typeof connection.respondToPermission>[2]): Promise<void> {
+    try {
+      await connection.respondToPermission(agentId, requestId, response);
+    } catch (error) {
+      if (connection.connected === false) throw new Error(`host offline: ${deps.host.label()}`);
+      throw error;
+    }
+  }
+
+  /** Whether git reads in `dir` run no program of git's, asked of the daemon on the agent's own machine with `dir` as it is.
+   * Anything but a plain yes is no, and so is a path that is not plain: a `..` can land elsewhere there, after a link. */
+  async function gitReadsAreQuiet(dir: string | undefined): Promise<boolean> {
+    if (!dir || !PLAIN_DIRECTORY.test(dir)) return false;
+    try {
+      const check = await connection.checkReadonlyGit(dir);
+      return check.safe === true && check.cwd === dir;
+    } catch {
+      return false;
+    }
   }
 
   /** The question a card can answer with one tap: one question, one choice, and plain buttons. Null otherwise. */
@@ -91,15 +120,16 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
     const { label, what: described } = describe(event);
     const what = questions?.[0] ? redactSecretsInText(`${questions[0].question}${questions.length > 1 ? ` (+${questions.length - 1} more)` : ""}`) : described;
     const bot = paseoBot();
+    const answer = (response: Parameters<typeof connection.respondToPermission>[2]) => answerOnHost(agentId, request.id, response);
     const respond = async (decision: "allow" | "deny") => {
       const action = request.actions?.find((candidate) => candidate.behavior === decision);
-      await connection.respondToPermission(agentId, request.id, { behavior: decision, ...(action ? { selectedActionId: action.id } : {}) });
+      await answer({ behavior: decision, ...(action ? { selectedActionId: action.id } : {}) });
     };
     const opened = approvals.open({
       key,
       threadId: bot.threadId,
       title: `${isQuestion ? "A Paseo agent asks you a question" : "A Paseo agent needs your approval"}${highRisk ? " · Jev: high risk" : ""}`,
-      subtitle: `${oneLine(`${label} · ${agent.cwd}`, 200)}\n${oneLine(what, SUBTITLE_CHARS)}${highRisk ? `\nJev: high risk, because ${highRisk}.` : ""}`,
+      subtitle: `${oneLine(`${label} · ${agent.cwd}`, 200)}\nHost: ${oneLine(deps.host.label(), 80)}\n${oneLine(what, SUBTITLE_CHARS)}${highRisk ? `\nJev: high risk, because ${highRisk}.` : ""}`,
       tool: request.name,
       ...(isQuestion ? { choices: single ? single.labels : [ANSWER_IN_PASEO], ...(single ? {} : { leave: ANSWER_IN_PASEO }) } : {}),
       onAnswer: async (decision, choice) => {
@@ -107,7 +137,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
           await respond(decision);
           record(event, permissionTarget(request), "person", { answer: { decision } });
         } else if (single && choice !== undefined) {
-          await connection.respondToPermission(agentId, request.id, questionAnswer(request, single.question, choice));
+          await answer(questionAnswer(request, single.question, choice));
           record(event, null, "person", { shown: single.question, answer: { choice } });
         }
       },
@@ -115,7 +145,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
     if (!opened) return;
     deps.log(`paseo gatekeeper: asked the person about request ${request.id} of agent ${agentId}`);
     if (await deps.screenLocked().catch(() => false)) {
-      deps.notify(buildNotification(isQuestion ? "question" : "approval", bot, bot.threadId, oneLine(`${label}: ${what}`, 200)));
+      deps.notify(buildNotification(isQuestion ? "question" : "approval", bot, bot.threadId, oneLine(`${deps.host.label()} · ${label}: ${what}`, 200)));
     }
   }
 
@@ -128,8 +158,8 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
     const what = redactSecretsInText(oneLine(target?.kind === "file" ? `đọc file ${shown}` : shown, SUBTITLE_CHARS));
     try {
       // Each answer of the person is its own line; only what was allowed without asking merges repeats.
-      const key = extra.answer ? `${agentId}|${event.request.id}|answer` : `${agentId}|${what}`;
-      deps.history({ key, agent: describe(event).label, workspace: agent.cwd, what, rule, ...(extra.detail ? { detail: extra.detail } : {}), ...(extra.answer ? { answer: extra.answer } : {}) });
+      const key = extra.answer ? `${hostId}|${agentId}|${event.request.id}|answer` : `${hostId}|${agentId}|${what}`;
+      deps.history({ key, agent: `${describe(event).label} @ ${deps.host.label()}`, workspace: agent.cwd, what, rule, ...(extra.detail ? { detail: extra.detail } : {}), ...(extra.answer ? { answer: extra.answer } : {}) });
     } catch (error) {
       deps.log(`paseo gatekeeper: could not write the history line: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -160,7 +190,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
       const target = permissionTarget(request);
       // The privacy hook asks before an agent reads a file; that one question is answered here, every other one is not.
       // The agent's files are on the agent's machine, so every file check asks the daemon there.
-      const rules = { cwd: agent.cwd, inspectPath: (cwd: string, path: string) => connection.inspectPath(cwd, path) };
+      const rules = { cwd: agent.cwd, inspectPath: (cwd: string, path: string) => connection.inspectPath(cwd, path), gitConfigSafe: gitReadsAreQuiet };
       const hookRead = await hookReadQuestion(request, rules);
       // A hook read question whose file is not a plain file there (a link, a missing path, a daemon that cannot tell) is for the
       // person alone: Jev Guard would pick "Yes, approve once" without seeing what is at the path.
@@ -184,7 +214,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
           rule = "jev-guard";
         }
       }
-      if (stages.get(key) === "resolved") {
+      if (stopped || stages.get(key) === "resolved") {
         stages.delete(key);
         return;
       }
@@ -192,7 +222,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
       if (allowed) {
         const action = request.actions?.find((candidate) => candidate.behavior === "allow");
         const only = choice !== null ? readQuestions(request)?.[0] : undefined;
-        await connection.respondToPermission(
+        await answerOnHost(
           agentId,
           request.id,
           hookRead ? questionAnswer(request, hookRead.question, APPROVE_ONCE)
@@ -211,7 +241,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
     } catch (error) {
       deps.log(`paseo gatekeeper: request ${request.id} of agent ${agentId} failed: ${error instanceof Error ? error.message : String(error)}`);
       // A card that failed to open is logged above; only an allow the daemon refused still needs its card.
-      if (stages.get(key) === "settled" && !asked) {
+      if (stages.get(key) === "settled" && !asked && !stopped) {
         await ask(event, key).catch((askError: unknown) => {
           deps.log(`paseo gatekeeper: could not open a card for request ${request.id} of agent ${agentId}: ${askError instanceof Error ? askError.message : String(askError)}`);
         });
@@ -244,9 +274,11 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): () => void {
   connection.on("permissionRequested", onRequested);
   connection.on("permissionResolved", onResolved);
   connection.on("permissionsSynced", onSynced);
-  return () => {
+  return (closeCardsAs) => {
+    stopped = true;
     connection.off("permissionRequested", onRequested);
     connection.off("permissionResolved", onResolved);
     connection.off("permissionsSynced", onSynced);
+    if (closeCardsAs !== undefined) for (const key of approvals.keys().filter((one) => stages.has(one))) approvals.close(key, closeCardsAs);
   };
 }

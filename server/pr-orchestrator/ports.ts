@@ -20,6 +20,14 @@ export class PortUnavailableError extends Error {
   }
 }
 
+/** The adapter leaves this request alone on purpose and starts nothing. The command is skipped, not retried. */
+export class SpawnSkippedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SpawnSkippedError";
+  }
+}
+
 /** The forge has not computed a fact yet (mergeability, a required check still pending); the command waits. */
 export class ForgeNotReadyError extends Error {
   constructor(message: string) {
@@ -67,7 +75,7 @@ export interface AgentRuntimePort {
   send(owner: Owner, message: string, opts: { messageId: string }): Promise<"delivered" | "gone">;
   isAlive(owner: Owner): Promise<boolean>;
   /** Idempotent by requestId: a second call with the same id returns the agent that the first one created. */
-  spawn(req: { requestId: string; cwd: string; workspaceId: string | null; harness: string; model: string | null; brief: string; labels: Record<string, string> }): Promise<Owner>;
+  spawn(req: { requestId: string; /** The host of the owner this agent replaces: it starts there. Absent when there is none. */ hostId?: string; cwd: string; workspaceId: string | null; harness: string; model: string | null; brief: string; labels: Record<string, string> }): Promise<Owner>;
   label(owner: Owner, key: string, value: string): Promise<void>;
 }
 

@@ -19,6 +19,7 @@ import { useCloudGuest } from "@/lib/cloud-guest";
 import { yourComputerAsk } from "@/lib/your-computer";
 import { computerAskWords } from "@/lib/computer-ask";
 import { mcpRequestActionLabel } from "@/lib/mcp-request-label";
+import { HOST_REMOVED, hasHostLine } from "../../shared/paseo-host-card";
 import { TriggerCard } from "./TriggerCard";
 import { CardHint } from "./CardHint";
 
@@ -95,6 +96,7 @@ export function approvalCardOutcome(card: OptionCardData): string | undefined {
   if (card.expired === true || staleRoutineCard(card)) return t(isProposal || !card.tool ? "approval.status.expired" : "approval.status.timedOut");
   if (!card.answered) return undefined;
   if (card.undone === true) return t("approval.status.undone");
+  if (card.answered === HOST_REMOVED) return t("approval.status.hostRemoved");
   if (card.answered !== "allow") return isProposal ? t("approval.status.cancelled") : t("approval.status.denied");
   if (card.teamSetupRequest) return t(card.teamSetupRequest.deletion ? "approval.status.botDeleted" : "approval.status.teamApplied");
   const routineAction = card.routineRequest?.operation.action;
@@ -408,9 +410,9 @@ function CompactApprovalRow({
               aria-expanded={open}
               title={detail}
               onClick={toggle}
-              className={cn(APPROVAL_CODE_CHIP, "text-left hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus")}
+              className={cn(APPROVAL_CODE_CHIP, hasHostLine(detail) && "rounded-2xl", "text-left hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus")}
             >
-              <span className="truncate">{detail}</span>
+              <span className={hasHostLine(detail) ? "line-clamp-4 whitespace-pre-line break-words" : "truncate"}>{detail}</span>
             </button>
           </span>
         )}

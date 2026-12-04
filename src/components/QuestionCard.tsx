@@ -27,6 +27,7 @@ import {
   type Asker,
 } from "./AskCard";
 import { ExpandableText } from "./ExpandableText";
+import { HOST_REMOVED, hasHostLine } from "../../shared/paseo-host-card";
 import { useInboxOrigin } from "./InboxLine";
 import { accessRequestWords, cardAnswerFor } from "./bot-access/access-card";
 
@@ -165,7 +166,7 @@ export function QuestionCard({
     <AskCard
       ariaLabel={t("question.aria.card")}
       header={header}
-      title={title ?? (asker ? t("question.card.named", { name: asker.name }) : t("question.card.title"))}
+      title={title !== null && hasHostLine(title) ? <span className="whitespace-pre-line">{title}</span> : title ?? (asker ? t("question.card.named", { name: asker.name }) : t("question.card.title"))}
       meta={!single ? t("question.progress", { answered: answered.filter(Boolean).length, count: questions.length }) : undefined}
       footer={needsSubmit && current.options.length > 0 ? (
         <button type="button" onClick={() => send(drafts)} disabled={!complete || sending} {...askPrimary(asker?.color)}>
@@ -273,6 +274,7 @@ function SettledQuestion({ card, questions }: { card: NonNullable<Message["card"
   const [open, setOpen] = useState(false);
   if (card.stopped) return <AskSettledLine tone="stopped" ariaLabel={t("question.aria.card")}>{t("ask.settled.stopped")}</AskSettledLine>;
   if (card.expired) return <AskSettledLine tone="expired" ariaLabel={t("question.aria.card")}>{t("ask.settled.expired")}</AskSettledLine>;
+  if (card.answered === HOST_REMOVED) return <AskSettledLine tone="closed" ariaLabel={t("question.aria.card")}>{t("approval.status.hostRemoved")}</AskSettledLine>;
   const answer = card.answeredText ?? (card.answered === "answer" ? null : undefined);
   if (answer === undefined || card.answered === "unavailable" || card.dismissed && !card.answeredText) {
     return <AskSettledLine tone="closed" ariaLabel={t("question.aria.card")}>{t("question.status.closed")}</AskSettledLine>;

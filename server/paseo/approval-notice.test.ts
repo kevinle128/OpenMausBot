@@ -107,3 +107,25 @@ describe("approval notice for a secret in the OpenMausBot Vault", () => {
     expect(f.connection.sendMessage).not.toHaveBeenCalled();
   });
 });
+
+describe("approval notice when the send fails", () => {
+  it("does not report sent, and a second approval tries to send again", async () => {
+    const f = fixture();
+    f.update("a1", "idle");
+    f.connection.sendMessage.mockRejectedValueOnce(new Error("socket reset"));
+    expect((await f.notifier.approved({ ref: "API_KEY", vault: "omb", agentId: "a1" })).result).toBe("failed");
+    expect((await f.notifier.approved({ ref: "API_KEY", vault: "omb", agentId: "a1" })).result).toBe("sent");
+    expect(f.connection.sendMessage).toHaveBeenCalledTimes(2);
+    expect((await f.notifier.approved({ ref: "API_KEY", vault: "omb", agentId: "a1" })).result).toBe("none");
+  });
+
+  it("lets a waiting notice that failed be sent again by a later approval", async () => {
+    const f = fixture();
+    f.update("a1", "running");
+    await f.notifier.approved({ ref: "API_KEY", vault: "omb", agentId: "a1" });
+    f.connection.sendMessage.mockRejectedValueOnce(new Error("socket reset"));
+    f.update("a1", "idle");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await f.notifier.approved({ ref: "API_KEY", vault: "omb", agentId: "a1" })).result).toBe("sent");
+  });
+});

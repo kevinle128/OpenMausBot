@@ -123,10 +123,10 @@ export function createExternalApprovals(deps: { store: ExternalApprovalsStore; l
       return true;
     },
 
-    /** The place the request came from settled it: the card closes with no verdict of ours. */
-    close(key: string): void {
+    /** The place the request came from settled it: the card closes with no verdict of ours. A `reason` is what the card shows as its end. */
+    close(key: string, reason = "unavailable"): void {
       const card = forget(key);
-      if (card) patch(card, { answered: "unavailable", dismissed: true });
+      if (card) patch(card, { answered: reason, dismissed: true });
     },
 
     /** A tap on a card. True when it was one of these; the verdict goes on to its owner without being waited for. A question

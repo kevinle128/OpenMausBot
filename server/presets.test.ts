@@ -207,6 +207,22 @@ describe("creating a bot from a preset", () => {
     }
   });
 
+  it("switches the Paseo tools on for a bot made from the Dispatcher preset, and leaves them off for one made from any other preset", async () => {
+    const app = await installation();
+    const dispatcher = JSON.parse(readFileSync(join(import.meta.dirname, "..", "docs", "presets", "paseo-dispatcher.json"), "utf8"));
+    const imported = app.importer.importPackageDocument(app.parsePackageDocument(dispatcher), { trust: "file", mode: "add" }, app.deps);
+    if (imported.alreadyAdded) throw new Error("unexpected");
+    const made = app.store.createBot({ name: "Dispatcher", modelSelection: { instanceId: "claude", model: "default-model" } });
+    expect(app.store.bot(made.id)?.paseoTools).toBeUndefined();
+    app.presets.applyPresetToBot(made.id, app.presetStore.resolve(imported.presets![0]!.id)!, app.applyDeps);
+    expect(app.store.bot(made.id)).toMatchObject({ paseoTools: true, installedPackage: { id: "paseo-dispatcher", presetKey: "paseo-dispatcher" } });
+    const team = app.importer.importPackageDocument(app.parsePackageDocument(fixture("full-team.v2.json")), { trust: "file", mode: "add" }, app.deps);
+    if (team.alreadyAdded) throw new Error("unexpected");
+    const other = app.store.createBot({ name: "Sky", modelSelection: { instanceId: "claude", model: "default-model" } });
+    app.presets.applyPresetToBot(other.id, app.presetStore.resolve(team.presets![0]!.id)!, app.applyDeps);
+    expect(app.store.bot(other.id)?.paseoTools).toBeUndefined();
+  });
+
   it("adds an organization preset's skills switched on, under the organization's own source, stamped for updates", async () => {
     const app = await installation();
     const org = app.org();

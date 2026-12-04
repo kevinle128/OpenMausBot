@@ -18,13 +18,13 @@ beforeEach(() => {
   rmSync(DATA_DIR, { recursive: true, force: true });
 });
 
-function fixture(options: { newBotComputer?: BotCreateRouteDeps["newBotComputer"]; cfg?: Partial<AppConfig> } = {}) {
+function fixture(options: { newBotComputer?: BotCreateRouteDeps["newBotComputer"]; cfg?: Partial<AppConfig>; presetStore?: BotCreateRouteDeps["presetStore"] } = {}) {
   const store = new Store(() => sonnet);
   const asked: ModelSelection[] = [];
   const deps = {
     store,
     cfg: { ...options.cfg } as AppConfig,
-    presetStore: { resolve: () => null },
+    presetStore: options.presetStore ?? { resolve: () => null },
     orgInstallStatuses: () => new Map(),
     hostedWorkspace: false,
     hostedFullAccessRefusal: "",
@@ -43,24 +43,28 @@ function fixture(options: { newBotComputer?: BotCreateRouteDeps["newBotComputer"
     ...(options.newBotComputer ? { newBotComputer: (selection: ModelSelection) => { asked.push(selection); return options.newBotComputer!(selection); } } : {}),
   } as unknown as BotCreateRouteDeps;
   const handler = createBotCreateRoutes(deps);
-  const create = async (body: Record<string, unknown>) => {
+  const attempt = async (body: Record<string, unknown>, as: { auth?: RequestAuth; headers?: Record<string, string> } = {}) => {
     const sent: Array<{ status: number; body: any }> = [];
     const out = await handler({
-      req: { headers: {} } as unknown as IncomingMessage,
+      req: { headers: as.headers ?? {} } as unknown as IncomingMessage,
       res: {} as ServerResponse,
       url: new URL("http://localhost/api/bots"),
       path: "/api/bots",
       method: "POST",
-      auth: { kind: "loopback", scopes: ["admin"] } as RequestAuth,
+      auth: as.auth ?? ({ kind: "loopback", scopes: ["admin"] } as RequestAuth),
       json: ((_res: ServerResponse, status: number, response: unknown) => { sent.push({ status, body: response }); }) as RouteContext["json"],
       readBody: (async () => body) as RouteContext["readBody"],
     });
     expect(out).not.toBe(PASS);
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.status, JSON.stringify(sent[0]!.body)).toBe(201);
-    return store.bot(sent[0]!.body.bot.id)!;
+    return sent[0]!;
   };
-  return { create, asked };
+  const create = async (body: Record<string, unknown>) => {
+    const sent = await attempt(body);
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    return store.bot(sent.body.bot.id)!;
+  };
+  return { create, attempt, store, asked };
 }
 
 describe("where a new bot works", () => {
@@ -85,5 +89,29 @@ describe("where a new bot works", () => {
     expect((await fx.create({ name: "Ada", useDefaults: false, settings: { approvalMode: "auto" } })).computer).toBeUndefined();
     expect((await fixture({ newBotComputer: () => undefined }).create({ name: "Bea" })).computer).toBeUndefined();
     expect((await fixture().create({ name: "Cy" })).computer).toBeUndefined();
+  });
+});
+
+describe("a bot made from a preset that switches the Paseo tools on", () => {
+  const dispatcher = {
+    row: { id: "p1", source: "file", installId: "i1", packageId: "paseo-dispatcher", packageName: "Paseo Dispatcher", release: "1.0.0", key: "paseo-dispatcher", name: "Dispatcher", bot: {}, addedAt: 0 },
+    preset: { key: "paseo-dispatcher", name: "Dispatcher", bot: { name: "Dispatcher", paseoTools: true } },
+    skills: [],
+    playbooks: [],
+  };
+  const presetStore = { resolve: (id: string) => (id === "p1" ? dispatcher : null) } as unknown as BotCreateRouteDeps["presetStore"];
+
+  it("has the switch on when an admin creates it, and is off without the preset", async () => {
+    const fx = fixture({ presetStore });
+    expect((await fx.create({ name: "Dispatcher", preset: "p1" })).paseoTools).toBe(true);
+    expect((await fx.create({ name: "Plain" })).paseoTools).toBeUndefined();
+  });
+
+  it("is never made for a paired device or a member without the admin scope, which cannot name a preset", async () => {
+    const fx = fixture({ presetStore });
+    const paired = await fx.attempt({ name: "Dispatcher", preset: "p1" }, { headers: { "x-openmausbot-companion": "1" } });
+    const member = await fx.attempt({ name: "Dispatcher", preset: "p1" }, { auth: { kind: "session", via: "bearer", scopes: ["client"], session: { id: "s1", email: "m@example.com", label: "Desk" } } as unknown as RequestAuth });
+    expect([paired.status, member.status]).toEqual([403, 403]);
+    expect(fx.store.bots.some((bot) => bot.paseoTools === true)).toBe(false);
   });
 });

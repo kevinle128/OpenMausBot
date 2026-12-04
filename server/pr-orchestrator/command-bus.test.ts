@@ -4,11 +4,13 @@ import { noneAttached, switchedPorts } from "./adapters/switched.ts";
 import { portHandlers } from "./command-handlers.ts";
 import { createCommandBus, type CommandBus } from "./command-bus.ts";
 import { orchestratorConfigSchema } from "./config.ts";
+import { SpawnSkippedError } from "./ports.ts";
 import { stubHandlers, type CommandHandlers } from "./handlers.ts";
-import { DEFAULT_PR_KEY, ev } from "./testing/builders.ts";
+import { DEFAULT_PR_KEY, ev, SHA_A, SHA_B } from "./testing/builders.ts";
+import { fakeRuntime, FAKE_OWNER } from "./testing/fake-runtime.ts";
 import { makeHarness, type Harness } from "./testing/pm-harness.ts";
 import { scriptedHandlers } from "./testing/recording-ports.ts";
-import type { CommandRecord, CommandResult, CommandWait, PrKey } from "./types.ts";
+import type { CommandRecord, CommandResult, CommandWait, Owner, PrKey } from "./types.ts";
 
 let h: Harness;
 afterEach(() => h.close());
@@ -106,6 +108,54 @@ describe("command bus", () => {
     expect(h.store.getCommand(command.id)).toMatchObject({ status: "done", outcome: "skipped", result: { outcome: "skipped", reason: "not installed" } });
   });
 
+  it("records a command the adapter leaves alone on purpose as skipped, with the adapter's fixed reason and no retry", async () => {
+    h = makeHarness();
+    h.send(ev.opened());
+    const command = queue();
+    const commands = bus({ Notify: async () => { throw new SpawnSkippedError("owner is bound to an old host"); } });
+    await commands.runDue();
+    await commands.idle();
+    expect(h.store.getCommand(command.id)).toMatchObject({ status: "done", outcome: "skipped", attempts: 1, result: { outcome: "skipped", reason: "owner is bound to an old host" } });
+  });
+
+  it("keeps the text of an unknown error out of the stored result and the log", async () => {
+    h = makeHarness();
+    h.send(ev.opened());
+    const command = queue();
+    const commands = bus({ Notify: async () => { throw new Error("ws://10.0.0.5:6767 refused password=hunter2"); } }, { commands: { maxAttempts: 1 } });
+    await commands.runDue();
+    await commands.idle();
+    expect(h.store.getCommand(command.id)).toMatchObject({ status: "done", outcome: "failed", result: { outcome: "failed", reason: "the command could not run" } });
+    expect(JSON.stringify([h.store.getCommand(command.id), h.logs])).not.toContain("hunter2");
+  });
+
+  it("keeps an owner that was saved while the resolver was still reading, and tells that owner", async () => {
+    h = makeHarness();
+    h.send(ev.opened());
+    const runtime = fakeRuntime();
+    const gate = deferred<void>();
+    const found: Owner = { ...FAKE_OWNER, hostId: "srv-b", agentId: "found", boundBy: "backfill" };
+    const saved: Owner = { ...FAKE_OWNER, hostId: "srv-a", agentId: "saved", boundBy: "claim" };
+    const config = orchestratorConfigSchema.parse({ enabled: true });
+    const commands = createCommandBus({
+      store: h.store, pm: h.pm, handlers: portHandlers(), config: () => config, now: h.clock.now, log: line => h.logs.push(line),
+      ports: { ...stubPorts(), runtime: runtime.port, resolvers: [{ name: "slow", resolve: async () => { await gate.promise; return found; } }] },
+    });
+    const id = "tell-1";
+    expect(h.store.insertCommand({
+      id, subjectKey: DEFAULT_PR_KEY, type: "TellOwner", routineId: "test", idemKey: id, status: "pending", outcome: null, approvalId: null, attempts: 0,
+      nextAt: h.clock.now(), createdAt: h.clock.now(), updatedAt: h.clock.now(),
+      payload: { type: "TellOwner", template: "merged", headSha: SHA_A, vars: { repo: "acme/widgets", number: 1, url: "u", mergeSha: SHA_B }, untrusted: {} },
+      result: null, lastError: null,
+    })).toBe(true);
+    await commands.runDue();
+    h.pm.bindOwner(saved, { provider: "github", repo: "acme/widgets", number: 1, url: null });
+    gate.resolve();
+    await commands.idle();
+    expect(h.store.getPr(DEFAULT_PR_KEY)?.owner).toMatchObject({ hostId: "srv-a", agentId: "saved" });
+    expect(runtime.sent.map(one => one.owner.agentId)).toEqual(["saved"]);
+  });
+
   it("feeds the result back as a ledger entry", async () => {
     h = makeHarness();
     h.send(ev.opened());
@@ -131,6 +181,21 @@ describe("command bus", () => {
     await commands.idle();
     expect(h.store.getCommand(command.id)).toMatchObject({ status: "done" });
     expect(h.logs.some(line => line.includes("could not be recorded: route failed"))).toBe(true);
+  });
+
+  it("keeps the text of an error that escapes the command out of the stored result and the log", async () => {
+    h = makeHarness();
+    h.send(ev.opened());
+    const command = queue();
+    const config = orchestratorConfigSchema.parse({ enabled: true });
+    const commands = createCommandBus({
+      store: { ...h.store, getPr: () => { throw new Error("ws://10.0.0.5:6767 refused password=hunter2"); } }, pm: h.pm, handlers: stubHandlers(), ports: stubPorts(),
+      config: () => config, now: h.clock.now, log: line => h.logs.push(line),
+    });
+    await commands.runDue();
+    await commands.idle();
+    expect(h.store.getCommand(command.id)).toMatchObject({ status: "done", outcome: "failed", result: { outcome: "failed", reason: "the command could not run" } });
+    expect(JSON.stringify([h.store.getCommand(command.id), h.logs])).not.toContain("hunter2");
   });
 
   it("finishes a command of a pruned PR as skipped", async () => {

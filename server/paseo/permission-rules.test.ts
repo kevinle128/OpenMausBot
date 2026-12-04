@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, parse, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inspectOnThisDisk } from "../testing/fake-daemon-fs.ts";
-import { forgetGitConfigAnswers, gitConfigRunsNoProgram } from "./git-config-check.ts";
 import { classifyPermission, isEnvFilePath, type PermissionContext, type PermissionVerdict } from "./permission-rules.ts";
 
 type Request = Parameters<typeof classifyPermission>[0];
@@ -299,7 +298,7 @@ describe("classifyPermission: read-only commands", () => {
     "cat package.json | jq .name",
     "find . -name \"*.ts\" -type f",
     "wc -l README.md",
-    "cd src && ls && git status",
+    "cd /abs/src && ls && git status",
     "sort a.txt | uniq -c",
     "echo hello",
   ])("allows %j", async (command) => {
@@ -371,7 +370,7 @@ describe("classifyPermission: read-only commands", () => {
       mkdirSync(join(dir, "sub"));
       symlinkSync(join(dir, "outside", "nested"), join(dir, "sub", "APPROVED:up"));
       const real: PermissionContext = { cwd: dir, inspectPath: inspectOnThisDisk, gitConfigSafe: () => true };
-      expect(await classifyPermission(shell("cd sub && cat APPROVED:up/../secret"), real)).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission(shell(`cd ${slashed(join(dir, "sub"))} && cat APPROVED:up/../secret`), real)).toMatchObject({ verdict: "ask", hazard: true });
       expect(await classifyPermission(shell("cat APPROVED:up/../secret"), real)).toMatchObject({ verdict: "ask", hazard: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -428,8 +427,8 @@ describe("classifyPermission: read-only command bypasses", () => {
 
   it("allows git only when no setting makes a read run a program, checked in the directory the line works in", async () => {
     // An absolute directory carries the current drive on Windows, so the test names the directories through resolve.
-    const safe = resolve("/safe");
-    const risky = resolve("/risky");
+    const safe = slashed(resolve("/safe"));
+    const risky = slashed(resolve("/risky"));
     const seen: Array<string | undefined> = [];
     const gitConfigSafe = (dir: string | undefined) => {
       seen.push(dir);
@@ -437,11 +436,12 @@ describe("classifyPermission: read-only command bypasses", () => {
     };
     expect(await allowed("git status", { cwd: safe, gitConfigSafe })).toBe(true);
     expect(await allowed("git status", { cwd: risky, gitConfigSafe })).toBe(false);
-    expect(await allowed(`cd ${slashed(safe)} && git status`, { cwd: risky, gitConfigSafe })).toBe(true);
-    expect(await allowed(`cd ${slashed(risky)} && git status`, { cwd: safe, gitConfigSafe })).toBe(false);
+    expect(await allowed(`cd ${safe} && git status`, { cwd: risky, gitConfigSafe })).toBe(true);
+    expect(await allowed(`cd ${risky} && git status`, { cwd: safe, gitConfigSafe })).toBe(false);
     expect(await allowed("cd ~ && git status", { cwd: safe, gitConfigSafe })).toBe(false);
     expect(await allowed("ls | wc -l", { cwd: risky, gitConfigSafe })).toBe(true);
     expect(seen).toEqual([safe, risky, safe, risky, undefined]);
+    expect(await allowed("cd C:/safe && git status", { cwd: "C:/risky", gitConfigSafe: (dir) => dir === "C:/safe" })).toBe(true);
   });
 
   it("a step that is not read-only never becomes one", async () => {
@@ -461,170 +461,20 @@ describe("classifyPermission: read-only command bypasses", () => {
   });
 });
 
-describe("gitConfigRunsNoProgram", () => {
-  let repo = "";
-  const noSystemConfig = process.env.GIT_CONFIG_NOSYSTEM;
-  beforeAll(() => {
-    // Git for Windows ships a system config with `diff.astextplain.textconv`, which the check rightly refuses; the tests
-    // are about the repository's own settings, so they leave the machine's system config out.
-    process.env.GIT_CONFIG_NOSYSTEM = "1";
-    repo = realpathSync(mkdtempSync(join(tmpdir(), "omb-gitcfg-")));
-    execFileSync("git", ["init", "-q"], { cwd: repo });
-  });
-  afterAll(() => {
-    if (noSystemConfig === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
-    else process.env.GIT_CONFIG_NOSYSTEM = noSystemConfig;
-    rmSync(repo, { recursive: true, force: true });
-  });
+describe("classifyPermission: relative cd", () => {
+  const ctx: PermissionContext = { cwd: "/nonexistent-omb-cwd", gitConfigSafe: () => true };
 
-  it("is true for a plain repository, and false once a pager, a filter or a diff tool is set, and for no directory", async () => {
-    forgetGitConfigAnswers();
-    expect(gitConfigRunsNoProgram(repo)).toBe(true);
-    for (const [key, value] of [["core.pager", "x"], ["filter.lfs.smudge", "x"], ["diff.external", "x"], ["diff.pdf.textconv", "x"], ["core.fsmonitor", "x"]] as const) {
-      forgetGitConfigAnswers();
-      execFileSync("git", ["config", key, value], { cwd: repo });
-      expect(gitConfigRunsNoProgram(repo), key).toBe(false);
-      execFileSync("git", ["config", "--unset", key], { cwd: repo });
-    }
-    forgetGitConfigAnswers();
-    expect(gitConfigRunsNoProgram(repo)).toBe(true);
-    expect(gitConfigRunsNoProgram(undefined)).toBe(false);
-    expect(gitConfigRunsNoProgram("/nonexistent-omb-dir")).toBe(false);
-  });
-
-  it("accepts the exact standard git-lfs filter and a hooks folder, and refuses anything else", async () => {
-    const set = (key: string, value: string) => execFileSync("git", ["config", "--add", key, value], { cwd: repo });
-    const reset = () => {
-      forgetGitConfigAnswers();
-      for (const key of ["filter.lfs.clean", "filter.lfs.smudge", "filter.lfs.process", "core.hookspath", "core.pager", "filter.other.clean"]) {
-        try { execFileSync("git", ["config", "--unset-all", key], { cwd: repo }); } catch { /* not set */ }
-      }
-    };
-    reset();
-    set("filter.lfs.clean", "git-lfs clean -- %f");
-    set("filter.lfs.smudge", "git-lfs smudge -- %f");
-    set("filter.lfs.process", "git-lfs filter-process");
-    set("core.hookspath", "/some/hooks");
-    expect(gitConfigRunsNoProgram(repo)).toBe(true);
-    set("core.pager", "less");
-    forgetGitConfigAnswers();
-    expect(gitConfigRunsNoProgram(repo)).toBe(false);
-    reset();
-    set("filter.lfs.clean", "git-lfs clean -- %f; touch x");
-    expect(gitConfigRunsNoProgram(repo)).toBe(false);
-    reset();
-    set("filter.lfs.smudge", "git-lfs smudge -- %f");
-    set("filter.lfs.smudge", "evil");
-    expect(gitConfigRunsNoProgram(repo)).toBe(false);
-    reset();
-    set("filter.other.clean", "git-lfs clean -- %f");
-    expect(gitConfigRunsNoProgram(repo)).toBe(false);
-    reset();
-  });
-
-  it("checks each checked-out submodule's own config and the index hook", async () => {
-    const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "omb-gitsub-")));
-    try {
-      const child = join(base, "child");
-      const parent = join(base, "parent");
-      mkdirSync(child);
-      sh(child, "init", "-q");
-      sh(child, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x");
-      mkdirSync(parent);
-      sh(parent, "init", "-q");
-      sh(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "sub");
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(parent)).toBe(true);
-      sh(join(parent, "sub"), "config", "core.fsmonitor", "touch x");
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(parent)).toBe(false);
-      sh(join(parent, "sub"), "config", "--unset", "core.fsmonitor");
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(parent)).toBe(true);
-      const hooks = join(parent, ".git", "hooks");
-      mkdirSync(hooks, { recursive: true });
-      writeFileSync(join(hooks, "post-index-change"), "#!/bin/sh\n");
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(parent)).toBe(false);
-    } finally {
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  it("finds a submodule by its gitlink when the modules file is gone", async () => {
-    const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "omb-gitlink-")));
-    try {
-      const child = join(base, "child");
-      const parent = join(base, "parent");
-      mkdirSync(child);
-      sh(child, "init", "-q");
-      sh(child, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x");
-      mkdirSync(parent);
-      sh(parent, "init", "-q");
-      sh(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "sub");
-      rmSync(join(parent, ".gitmodules"));
-      sh(parent, "rm", "-q", "--cached", ".gitmodules");
-      sh(join(parent, "sub"), "config", "core.fsmonitor", "touch x");
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(parent)).toBe(false);
-      sh(join(parent, "sub"), "config", "--unset", "core.fsmonitor");
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(parent)).toBe(true);
-    } finally {
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses more than twenty submodules", async () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "omb-gitmany-")));
-    try {
-      execFileSync("git", ["init", "-q"], { cwd: base });
-      const oid = "1".repeat(40);
-      for (let i = 0; i < 21; i++) {
-        mkdirSync(join(base, `s${i}`));
-        execFileSync("git", ["init", "-q"], { cwd: join(base, `s${i}`) });
-        execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${oid},s${i}`], { cwd: base });
-      }
-      forgetGitConfigAnswers();
-      expect(gitConfigRunsNoProgram(base)).toBe(false);
-    } finally {
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  it("does not take a value with a newline for a standard git-lfs value", async () => {
-    forgetGitConfigAnswers();
-    execFileSync("git", ["config", "filter.lfs.clean", "git-lfs clean -- %f\nevil"], { cwd: repo });
-    expect(gitConfigRunsNoProgram(repo)).toBe(false);
-    execFileSync("git", ["config", "--unset", "filter.lfs.clean"], { cwd: repo });
-    forgetGitConfigAnswers();
-  });
-
-  it("keeps an answer for a minute", async () => {
-    forgetGitConfigAnswers();
-    let clock = 1_000;
-    expect(gitConfigRunsNoProgram(repo, () => clock)).toBe(true);
-    execFileSync("git", ["config", "core.pager", "x"], { cwd: repo });
-    clock += 30_000;
-    expect(gitConfigRunsNoProgram(repo, () => clock)).toBe(true);
-    clock += 31_000;
-    expect(gitConfigRunsNoProgram(repo, () => clock)).toBe(false);
-    execFileSync("git", ["config", "--unset", "core.pager"], { cwd: repo });
-  });
-});
-
-describe("classifyPermission: cd with CDPATH", () => {
-  it("refuses a relative cd when CDPATH is set, and still allows an absolute one", async () => {
-    const ctx: PermissionContext = { cwd: "/nonexistent-omb-cwd", gitConfigSafe: () => true };
+  it("never allows a line with a relative cd, whatever this process's CDPATH says, because the agent's shell is unknown", async () => {
     const before = process.env.CDPATH;
     try {
-      process.env.CDPATH = "/elsewhere";
-      expect((await classifyPermission(shell("cd src && ls"), ctx)).verdict).toBe("ask");
-      expect((await classifyPermission(shell("cd /abs/src && ls"), ctx)).verdict).toBe("allow");
-      delete process.env.CDPATH;
-      expect((await classifyPermission(shell("cd src && ls"), ctx)).verdict).toBe("allow");
+      for (const cdpath of [undefined, "/elsewhere"]) {
+        if (cdpath === undefined) delete process.env.CDPATH;
+        else process.env.CDPATH = cdpath;
+        expect(await classifyPermission(shell("cd sub && git status"), ctx)).toEqual({ verdict: "ask", rule: "shell-syntax", hazard: true });
+        expect((await classifyPermission(shell("cd src && ls"), ctx)).verdict).toBe("ask");
+        expect((await classifyPermission(shell("cd /abs && git status"), ctx)).verdict).toBe("allow");
+        expect((await classifyPermission(shell("cd /abs/src && ls"), ctx)).verdict).toBe("allow");
+      }
     } finally {
       if (before === undefined) delete process.env.CDPATH;
       else process.env.CDPATH = before;
@@ -648,8 +498,45 @@ describe("classifyPermission: hazard flag", () => {
       mkdirSync(join(dir, "sub"));
       writeFileSync(join(dir, "sub", "APPROVED:y"), "y");
       expect((await classifyPermission(shell("cat APPROVED:y"), safe))).not.toHaveProperty("hazard");
-      expect((await classifyPermission(shell("cd sub && cat APPROVED:y"), safe))).toMatchObject({ verdict: "ask", hazard: true });
+      expect((await classifyPermission(shell(`cd ${slashed(join(dir, "sub"))} && cat APPROVED:y`), safe))).toMatchObject({ verdict: "ask", hazard: true });
       expect((await classifyPermission(shell("cd ~ && cat APPROVED:y"), safe))).toMatchObject({ verdict: "ask", hazard: true });
+      // A tool call's cwd with `..` fails closed as a hazard, and a cwd outside agent.cwd never becomes inspectPath's root.
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:missing", cwd: `${slashed(dir)}/sub/..` } }, safe)).toMatchObject({ verdict: "ask", hazard: true });
+      const seenRoots: string[] = [];
+      const inspectBounded: PermissionContext["inspectPath"] = async (root, _filePath) => {
+        seenRoots.push(root);
+        return { exists: false, kind: null, error: "outside workspace" };
+      };
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env; cat .env", cwd: "/elsewhere" } }, { cwd: dir, inspectPath: inspectBounded })).verdict).toBe("ask");
+      expect(seenRoots).toEqual([dir]);
+      // UNC paths (`//host/share`) are not allowed as absolute directories, and Windows drive-relative `/...` paths follow the shell's drive.
+      expect(await classifyPermission(shell("cd //host/share && ls"), { cwd: dir })).toMatchObject({ verdict: "ask", hazard: true });
+      const seenPaths: string[] = [];
+      const recordInspect: PermissionContext["inspectPath"] = async (_root, filePath) => {
+        seenPaths.push(filePath);
+        return { exists: true, kind: "file" };
+      };
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat /.env; cat /.env", cwd: "D:/work" } }, { cwd: "C:/repo", inspectPath: recordInspect })).toEqual({ verdict: "ambiguous", rule: "compound-secret-command" });
+      expect(seenPaths).toEqual(["D:/.env", "D:/.env"]);
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env; cat .env", cwd: "/sub" } }, { cwd: "C:/repo", inspectPath: recordInspect })).verdict).toBe("ask");
+      // Drive-relative `cd /...` on Windows still fails closed as a hazard even when `target.cwd` is rejected to undefined.
+      const seenGitDirs: Array<string | undefined> = [];
+      const recordGit: PermissionContext["gitConfigSafe"] = (gitDir) => { seenGitDirs.push(gitDir); return true; };
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /other && ls", cwd: "/sub" } }, { cwd: "C:/repo" })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /other && ls", cwd: "sub" } }, { cwd: "C:/repo" })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /safe && git status", cwd: "D:/work/.." } }, { cwd: "C:/repo", gitConfigSafe: recordGit })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /safe && git status", cwd: "D:/work/.." } }, { gitConfigSafe: recordGit })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(seenGitDirs).toEqual([]);
+      // Non-slash Windows drive-relative paths (`D:sub/.env`, `APPROVED:C:secret`) are never joined or forwarded to inspectPath.
+      seenPaths.length = 0;
+      const inspectDriveRelative: PermissionContext["inspectPath"] = async (_root, filePath) => {
+        seenPaths.push(filePath);
+        return { exists: !filePath.includes("APPROVED:"), kind: filePath.includes("APPROVED:") ? null : "file" };
+      };
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat D:sub/.env; cat D:sub/.env" } }, { cwd: "C:/repo", inspectPath: inspectDriveRelative })).verdict).toBe("ask");
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat D:sub/.env; cat D:sub/.env", cwd: "D:/other" } }, { cwd: "C:/repo", inspectPath: inspectDriveRelative })).verdict).toBe("ask");
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:C:secret; cat APPROVED:C:secret", cwd: "D:/other" } }, { cwd: "C:/repo", inspectPath: inspectDriveRelative })).verdict).toBe("ask");
+      expect(seenPaths).toEqual(["D:/other/APPROVED:C:secret"]);
       const before = process.env.CDPATH;
       process.env.CDPATH = "/elsewhere";
       try {

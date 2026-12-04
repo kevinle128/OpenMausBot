@@ -1,13 +1,13 @@
-import { resolve } from "node:path";
-
 import { shellWords, type ShellWord } from "./shell-words.ts";
 
 /** What this rule takes from the other rules in permission-rules.ts. */
 export interface ReadOnlyHooks {
   /** The agent's working directory; a leading `cd` moves it for the rest of the line. */
   cwd: string | undefined;
+  /** Fallback path used only to tell whether `/...` is a Windows drive-relative path when `cwd` is unknown. */
+  baseCwd?: string | undefined;
   /** True when no git setting visible from this directory makes a read run another program. */
-  gitConfigSafe(dir: string | undefined): boolean;
+  gitConfigSafe(dir: string | undefined): boolean | Promise<boolean>;
   /** True when a file or link is really named like this argument, which has the `APPROVED:` prefix, in `dir` (the directory a
    * leading `cd` moved to), or when that cannot be told. `dir` is undefined when the directory is unknown. */
   approvedExists(dir: string | undefined, argument: string): boolean | Promise<boolean>;
@@ -16,6 +16,19 @@ export interface ReadOnlyHooks {
 }
 
 export const READ_ONLY_RULE = "read-only-command";
+
+/** An absolute POSIX or Windows drive-letter path, excluding UNC (`//host/share`) paths. */
+const ABSOLUTE_DIR = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
+const WINDOWS_DRIVE = /^[A-Za-z]:/;
+const HAS_DOT_SEGMENT = /(?:^|[\\/])\.{1,2}(?:$|[\\/])/;
+
+const isAbsoluteDir = (target: string, base?: string): boolean =>
+  ABSOLUTE_DIR.test(target) && !(target.startsWith("/") && base !== undefined && WINDOWS_DRIVE.test(base));
+
+/** The directory a `cd` or a call's own cwd names, kept exactly as written: only an absolute one without `.` or `..`
+ * segments is known, since another machine's links make the folded form of a path (`a/../b`) differ from where its shell lands. */
+export const namedDir = (target: string, base?: string): string | undefined =>
+  isAbsoluteDir(target, base) && !HAS_DOT_SEGMENT.test(target) ? target : undefined;
 const APPROVED = "APPROVED:";
 
 /** What the shell would substitute, redirect or run in the background. Quotes do not make these safe, so they are refused
@@ -110,7 +123,7 @@ async function stepIsReadOnly(tokens: ShellWord[], hooks: ReadOnlyHooks, dir: st
   if (!check || !check(args)) return false;
   // `uniq` takes one file and no glob, which could expand into a second one.
   if (tool === "uniq" && tokens.slice(1).some((token) => token.glob)) return false;
-  if (tool === "git" && !hooks.gitConfigSafe(dir)) {
+  if (tool === "git" && !(await hooks.gitConfigSafe(dir))) {
     hooks.hazard();
     return false;
   }
@@ -141,13 +154,14 @@ export async function readOnlyCommand(command: string, hooks: ReadOnlyHooks): Pr
   if (segments.length > 1 && leading?.length === 2 && leading[0]!.text === "cd" && !leading[1]!.glob && !leading[1]!.brace && !leading[1]!.text.startsWith("-")) {
     first = 1;
     const target = leading[1]!.text;
-    // With CDPATH set, a relative `cd` may go somewhere else than the name says.
-    if (!target.startsWith("/") && !target.startsWith("~") && process.env.CDPATH) {
+    const base = hooks.cwd ?? hooks.baseCwd;
+    // The agent's shell may be on another machine, with its own CDPATH, so where a relative `cd` lands cannot be known.
+    if (!isAbsoluteDir(target, base) && !target.startsWith("~")) {
       hooks.hazard();
       return false;
     }
-    // A `~` or a relative path with no known start leaves the directory unknown, which git steps refuse.
-    dir = target.startsWith("~") || (!target.startsWith("/") && !hooks.cwd) ? undefined : resolve(hooks.cwd ?? "/", target);
+    // A `~` leaves the directory unknown, which git steps refuse.
+    dir = namedDir(target, base);
   }
   for (const segment of segments.slice(first)) {
     if (!(await pipelineIsReadOnly(segment, hooks, dir))) return false;
