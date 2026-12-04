@@ -45,7 +45,6 @@ const guardedForge = (command: CommandRecord, ctx: CommandContext): CommandResul
   return guard(command, ctx, ctx.installed.forge(ctx.record.provider), false);
 };
 
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 function messageIdOf(command: CommandRecord, text: string): string {
   return `${command.id}:${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
@@ -59,14 +58,14 @@ async function ownerOf(ctx: CommandContext, log: (line: string) => void): Promis
     try {
       const found = await link.resolve(prRef(record));
       if (found === "next") continue;
-      ctx.bindOwner(found);
-      return found;
+      return ctx.bindOwner(found);
     } catch (error) {
       if (error instanceof PortUnavailableError) throw error;
-      log(`pr-orchestrator: owner resolver ${link.name} failed: ${errorText(error)}`);
+      log(`pr-orchestrator: owner resolver ${link.name} failed: ${error instanceof Error ? error.name : typeof error}`);
     }
   }
-  return null;
+  // An owner may have been bound while the resolvers ran; the PR has one now.
+  return ctx.currentOwner();
 }
 
 async function tellOwner(command: CommandRecord, ctx: CommandContext, text: string): Promise<Reply> {
@@ -88,7 +87,7 @@ async function runInstruction(command: CommandRecord, payload: PayloadOf<"RunIns
   if (harness === null) return skipped("no harness for a new agent");
   const model = payload.model ?? ctx.config.agents.newAgent.model ?? owner?.model ?? null;
   await ctx.ports.runtime.spawn({
-    requestId: command.id, cwd: place.cwd, workspaceId: place.workspaceId, harness, model, brief: text,
+    requestId: command.id, ...(known ? { hostId: known.hostId } : {}), cwd: place.cwd, workspaceId: place.workspaceId, harness, model, brief: text,
     labels: { "omb.command": command.id, ...(record ? { "omb.pr": `${record.repo}#${record.number}` } : {}) },
   });
   return { outcome: "succeeded" };

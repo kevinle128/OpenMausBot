@@ -45,7 +45,7 @@ import { SavedKeysReset } from "./SavedKeysReset";
 import { botAppScope } from "@/lib/bot-app-access";
 import { AppGrantPrompt, botsForApps, useAppGrants } from "./AppGrantPrompt";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ServiceIcon, type ToolkitCard } from "./ServiceIcon"; import { AppsSection } from "./AppsSection"; import { EventConnectorCards } from "./event-sources/EventConnectorCards";
+import { ServiceIcon, type ToolkitCard } from "./ServiceIcon"; import { AppsSection } from "./AppsSection"; import { DeveloperToolCards } from "./DeveloperToolCards";
 export { ServiceIcon, type ToolkitCard } from "./ServiceIcon";
 
 export { preloadConnectedApps, type ConnectorInventory } from "@/lib/connected-apps";
@@ -721,7 +721,7 @@ export function PluginsPanel() {
                 <div data-native-card="x" className={showX && !inCategoryView ? "contents" : "hidden"}><XCard refreshKey={cardsRefresh} onConnection={setXConnected} /></div>
                 <div data-native-card="email" className={showEmail && !inCategoryView ? "contents" : "hidden"}><EmailCard refreshKey={cardsRefresh} onConnection={setEmailConnected} /></div>
                 <div data-native-card="postiz" className={postizHere ? "contents" : "hidden"}><PostizCard refreshKey={cardsRefresh} onConnection={setPostizConnected} /></div>
-                <EventConnectorCards filter={listing} category={inCategoryView ? category : null} search={search} refreshKey={cardsRefresh} cards={cards} onCount={onEventAppsCount} />
+                <DeveloperToolCards filter={listing} category={inCategoryView ? category : null} search={search} refreshKey={cardsRefresh} cards={cards} onCount={onEventAppsCount} />
                 {allShown.map((card) => renderTile(card))}
               </AppsSection>
             </div>

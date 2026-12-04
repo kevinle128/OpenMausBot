@@ -9,6 +9,8 @@ type Connection = Pick<PaseoConnection,
 
 export interface PaseoRuntimeDeps {
   connection: Connection;
+  /** The daemon's own id, written into every owner this runtime makes; null until the daemon has said it. */
+  hostId(): string | null;
   log(line: string): void;
   now(): number;
   gitlabHosts(): string[];
@@ -27,7 +29,7 @@ const gone = (info: AgentInfo | undefined): boolean => !info || info.archivedAt 
 export function createPaseoRuntime(deps: PaseoRuntimeDeps): AgentRuntimePort & { resolver: OwnerResolver; stop(): void } {
   const { connection } = deps;
   const book = createAgentBook(connection, deps.now);
-  const provenance = createProvenance({ connection, book, log: deps.log, now: deps.now, gitlabHosts: deps.gitlabHosts, enabled: deps.enabled, scanDelayMs: deps.scanDelayMs });
+  const provenance = createProvenance({ connection, book, hostId: deps.hostId, log: deps.log, now: deps.now, gitlabHosts: deps.gitlabHosts, enabled: deps.enabled, scanDelayMs: deps.scanDelayMs });
 
   return {
     runtime: "paseo",
@@ -45,7 +47,7 @@ export function createPaseoRuntime(deps: PaseoRuntimeDeps): AgentRuntimePort & {
         const text = error instanceof Error ? error.message : String(error);
         if (HELD.test(text)) return "delivered";
         if (NOT_CONNECTED.test(text)) throw new PortUnavailableError("the Paseo daemon is not connected");
-        throw error;
+        throw new Error("the Paseo daemon did not take the message");
       }
     },
 
@@ -56,7 +58,8 @@ export function createPaseoRuntime(deps: PaseoRuntimeDeps): AgentRuntimePort & {
     },
 
     async spawn(req) {
-      if (!connection.connected) throw new PortUnavailableError("the Paseo daemon is not connected");
+      const hostId = deps.hostId();
+      if (!connection.connected || hostId === null) throw new PortUnavailableError("the Paseo daemon is not connected");
       let created: unknown;
       try {
         created = await connection.createAgent({
@@ -65,12 +68,12 @@ export function createPaseoRuntime(deps: PaseoRuntimeDeps): AgentRuntimePort & {
         });
       } catch (error) {
         if (NOT_CONNECTED.test(error instanceof Error ? error.message : "")) throw new PortUnavailableError("the Paseo daemon is not connected");
-        throw error;
+        throw new Error("the Paseo daemon did not start the agent");
       }
       const info = agentInfoOf(created, deps.now());
       if (!info) throw new Error("the Paseo daemon returned an agent without an id");
       const owner: Owner = {
-        runtime: "paseo", hostId: "local", agentId: info.id, workspaceId: info.workspaceId ?? req.workspaceId, projectId: null,
+        runtime: "paseo", hostId, agentId: info.id, workspaceId: info.workspaceId ?? req.workspaceId, projectId: null,
         harness: info.provider ?? req.harness, model: info.model ?? req.model, cwd: info.cwd ?? req.cwd, boundBy: "claim", boundAt: deps.now(),
       };
       return owner;
@@ -81,7 +84,7 @@ export function createPaseoRuntime(deps: PaseoRuntimeDeps): AgentRuntimePort & {
         await connection.setAgentLabels(owner.agentId, { [key]: value });
       } catch (error) {
         if (NOT_CONNECTED.test(error instanceof Error ? error.message : "")) throw new PortUnavailableError("the Paseo daemon is not connected");
-        throw error;
+        throw new Error("the Paseo daemon did not set the label");
       }
     },
 

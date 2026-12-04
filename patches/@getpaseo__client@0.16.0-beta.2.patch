@@ -1,8 +1,8 @@
 diff --git a/dist/daemon-client.d.ts b/dist/daemon-client.d.ts
-index 964653363fee60146316c59525f54dba7118334c..430dc41395d61b81ee4ff5e8959bde2fbb2fc176 100644
+index 964653363fee60146316c59525f54dba7118334c..9944d151127cf2d963a2231c86e83c7dda798842 100644
 --- a/dist/daemon-client.d.ts
 +++ b/dist/daemon-client.d.ts
-@@ -1307,6 +1307,18 @@ export declare class DaemonClient {
+@@ -1307,6 +1307,27 @@ export declare class DaemonClient {
          cwd: string;
          path: string;
      }): Promise<CorrelatedResponsePayload<"fs.entry.delete.response">>;
@@ -18,14 +18,23 @@ index 964653363fee60146316c59525f54dba7118334c..430dc41395d61b81ee4ff5e8959bde2f
 +        error: string | null;
 +        requestId: string;
 +    }>;
++    checkReadonlyGit(cwd: string, options?: {
++        requestId?: string;
++        timeout?: number;
++    }): Promise<{
++        cwd: string;
++        safe: boolean;
++        reason: string | null;
++        requestId: string;
++    }>;
      checkoutDiscardChanges(cwd: string, input: {
          paths: string[];
      }): Promise<CorrelatedResponsePayload<"checkout.discard_changes.response">>;
 diff --git a/dist/daemon-client.js b/dist/daemon-client.js
-index 128d79376a9e35daffa2a38113fe57b34812bd4d..392401e02527f4b3ce69631ba3e1d6db55154232 100644
+index 128d79376a9e35daffa2a38113fe57b34812bd4d..963ec134e83287b16c4920e7258fde28ef9aad20 100644
 --- a/dist/daemon-client.js
 +++ b/dist/daemon-client.js
-@@ -3850,6 +3850,13 @@ export class DaemonClient {
+@@ -3850,6 +3850,20 @@ export class DaemonClient {
              message: { type: "fs.entry.delete.request", ...input },
          });
      }
@@ -33,6 +42,13 @@ index 128d79376a9e35daffa2a38113fe57b34812bd4d..392401e02527f4b3ce69631ba3e1d6db
 +        return this.sendNamespacedCorrelatedSessionRequest({
 +            requestId: options.requestId,
 +            message: { type: "fs.path.inspect.request", cwd, path },
++            timeout: options.timeout,
++        });
++    }
++    async checkReadonlyGit(cwd, options = {}) {
++        return this.sendNamespacedCorrelatedSessionRequest({
++            requestId: options.requestId,
++            message: { type: "git.readonly.check.request", cwd },
 +            timeout: options.timeout,
 +        });
 +    }

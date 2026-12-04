@@ -62,6 +62,13 @@ describe("workspace backup data boundary", () => {
     for (const path of ["logins.json", "logins.md", "workspaces/bot/logins.json.enc", "attachments/logins-key"]) expect(excludedWorkspaceAuthPath(path)).toBe(false);
   });
 
+  it("never exports or restores Paseo daemon passwords", () => {
+    for (const path of ["paseo-host-secrets.json", "paseo-host-secrets.json.4242.05a7b3e0-1234-4abc-8def-0123456789ab.tmp"]) {
+      expect(excludedWorkspaceAuthPath(path)).toBe(true);
+    }
+    expect(excludedWorkspaceAuthPath("paseo-hosts.json")).toBe(false);
+  });
+
   it("never exports or restores event connector secrets", () => {
     for (const path of ["pr-orchestrator-secrets.json", "pr-orchestrator-secrets.json.4242.05a7b3e0-1234-4abc-8def-0123456789ab.tmp"]) {
       expect(excludedWorkspaceAuthPath(path)).toBe(true);

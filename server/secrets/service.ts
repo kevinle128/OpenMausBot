@@ -8,7 +8,7 @@ import { buildNotification, type Notification } from "../notify.ts";
 import type { AutoApprovalHistory, PersonAnswer } from "../paseo/auto-approval.ts";
 import type { ApprovedSecret, NoticeOutcome } from "../paseo/approval-notice.ts";
 import { PASEO_BOT_ID } from "../paseo/gatekeeper.ts";
-import { agentTitle, type LiveAgents } from "../paseo/live-agents.ts";
+import { agentTitle, type LiveAgent } from "../paseo/live-agents.ts";
 import type { BotRecord } from "../store.ts";
 import { TEAM_READER, type VaultStore } from "../vault-store.ts";
 import { AuditLedger, type AuditErrorCode, type AuditPage, type AuditQuery, type AuditRow, type AuditSource } from "./audit.ts";
@@ -39,10 +39,20 @@ export interface SecretsDeps {
   fetchTimeoutMs?: number;
 }
 
-/** What the Paseo bridge lends once it runs: the agents the daemon lists, and the way to tell one that its request was approved. */
-export interface PaseoPort {
-  agents: Pick<LiveAgents, "get">;
+/** What the Inbox line needs to know of a notice: `why` says why nobody was told when it is not simply that the agent is unknown. */
+type Told = NoticeOutcome & { why?: string };
+
+/** The host that lists an agent id, with the way to tell that agent that its request was approved. */
+export interface LocatedAgent {
+  hostId: string;
+  hostLabel: string;
+  agent: LiveAgent;
   notifier: { approved(approved: ApprovedSecret): Promise<NoticeOutcome> };
+}
+
+/** What the Paseo bridge lends once it runs. Two hosts never serve one daemon, so an agent id names one host's agent. */
+export interface PaseoPort {
+  find(agentId: string): LocatedAgent | null;
 }
 
 /** Who is calling: the token session (or `loopback`), and which door the call came through, for the ledger. */
@@ -127,8 +137,10 @@ export function createSecretsService(deps: SecretsDeps) {
     });
   }
 
+  const find = (agentId: string | undefined): LocatedAgent | null => (agentId && paseo ? paseo.find(agentId) : null);
+
   function attribution(asker: Asker): RequestDetails {
-    const live = asker.agentId ? paseo?.agents.get(asker.agentId) : undefined;
+    const live = find(asker.agentId)?.agent;
     const cwd = live?.cwd ?? asker.cwd;
     return {
       ...(asker.agentLabel ? { agentLabel: oneLine(asker.agentLabel, 80) } : {}),
@@ -141,7 +153,7 @@ export function createSecretsService(deps: SecretsDeps) {
   const agentName = (request: PendingRequest): string =>
     request.agentTitle ?? request.agentLabel ?? (request.fingerprint ? request.fingerprint.replace(/^sha256:/, "").slice(0, 12) : "không rõ");
 
-  function history(request: PendingRequest, extras: { told: NoticeOutcome | null; lifetime?: string; answer?: PersonAnswer }): void {
+  function history(request: PendingRequest, extras: { told: Told | null; lifetime?: string; answer?: PersonAnswer }): void {
     if (!deps.history) return;
     const { answer } = extras;
     const purpose = request.purpose ? `, mục đích: ${oneLine(request.purpose, 100)}` : "";
@@ -150,19 +162,29 @@ export function createSecretsService(deps: SecretsDeps) {
     const what = request.exec
       ? oneLine(`cấp quyền chạy ${execLabel(request.exec)} với bí mật ${request.ref} trong biến ${request.exec.env}${purpose}${lifetime}`, 300)
       : `cấp quyền đọc bí mật ${request.ref}${purpose}${lifetime}`;
-    const noticed = denied || !extras.told ? "" : extras.told.result === "none" && !extras.told.agent ? " · không rõ agent, chưa báo" : " · đã báo agent";
-    const base = `omb|${request.ref}|${request.agentId ?? request.fingerprint}|${request.purpose}|${request.exec ? `${request.exec.path}|${request.exec.env}` : ""}`;
+    const { told } = extras;
+    const noticed = denied || !told ? ""
+      : told.why ? ` · ${told.why}, chưa báo`
+      : told.result === "sent" ? " · đã báo agent"
+      : told.result === "queued" ? " · chờ agent rảnh để báo"
+      : told.result === "failed" ? " · gửi báo agent lỗi, chưa báo"
+      : told.agent ? " · không báo lại, đã báo trước đó"
+      : " · không rõ agent, chưa báo";
+    const at = find(request.agentId);
+    const base = `omb|${at?.hostId ?? ""}|${request.ref}|${request.agentId ?? request.fingerprint}|${request.purpose}|${request.exec ? `${request.exec.path}|${request.exec.env}` : ""}`;
     deps.history({
-      key: answer ? `${base}|answer|${randomUUID()}` : base, agent: agentName(request), workspace: request.cwd ?? "không rõ project", what: `${what}${noticed}`,
+      key: answer ? `${base}|answer|${randomUUID()}` : base, agent: at ? `${agentName(request)} @ ${at.hostLabel}` : agentName(request), workspace: request.cwd ?? "không rõ project", what: `${what}${noticed}`,
       rule: answer ? "person" : request.exec ? "omb-exec-owned-ref" : "omb-vault-secret", ...(answer ? { answer } : {}),
     });
   }
 
   /** Only the live agent the request named is told: without one, nobody is guessed from recent shell commands. */
-  async function tell(request: PendingRequest, by?: "omb"): Promise<NoticeOutcome | null> {
+  async function tell(request: PendingRequest, by?: "omb"): Promise<Told | null> {
     if (!paseo) return null;
     if (!request.agentId) return { result: "none" };
-    return paseo.notifier.approved({
+    const at = find(request.agentId);
+    if (!at) return { result: "none", why: "agent không còn trên host nào đang chạy" };
+    return at.notifier.approved({
       ref: request.ref, vault: "omb", agentId: request.agentId, ...(request.exec ? { program: request.exec.path } : {}), ...(by ? { by } : {}),
     });
   }
@@ -178,7 +200,8 @@ export function createSecretsService(deps: SecretsDeps) {
   function openCard(request: PendingRequest, known: boolean): void {
     const bot = deps.paseoBot();
     const agent = request.agentTitle ?? request.agentLabel ?? "an agent";
-    const lines = [oneLine(`${request.ref} · agent ${agent}${request.purpose ? ` · ${request.purpose}` : ""}`)];
+    const host = find(request.agentId)?.hostLabel;
+    const lines = [oneLine(`${request.ref} · agent ${agent}${host ? ` @ ${host}` : ""}${request.purpose ? ` · ${request.purpose}` : ""}`)];
     if (request.cwd) lines.push(oneLine(`Workspace: ${request.cwd}`));
     if (request.exec) lines.push(oneLine(`Only for ${request.exec.path}, in the variable ${request.exec.env}`));
     if (!known) lines.push(NO_SECRET_YET);

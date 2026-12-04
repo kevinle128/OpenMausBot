@@ -258,7 +258,13 @@ export function createProcessManager(deps: ProcessManagerDeps): ProcessManager {
     },
 
     apply,
-    bindOwner: (owner, pr) => apply(makePrKey(pr.provider, pr.repo, pr.number), { type: "owner.bound", owner, pr }),
+    // Checked against the stored owner inside the write: a backfill that read an old timeline may have been overtaken by a bind made meanwhile.
+    bindOwner: (owner, pr) => store.transaction(() => {
+      const key = makePrKey(pr.provider, pr.repo, pr.number);
+      const saved = store.getPr(key);
+      if (saved?.owner && owner.boundBy === "backfill") return { prKey: key, state: saved.state, appended: 0, commands: [], timers: [] };
+      return apply(key, { type: "owner.bound", owner, pr });
+    }),
     runFinished: (key, done) => apply(key, { type: "run.finished", ...done }),
     answer: (subjectKey, decisionId, answer) => route(subjectKey, { type: "person.answered", decisionId, answer }),
 

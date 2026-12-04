@@ -35,11 +35,12 @@ const scored = (scores: Scores = {}): Ask => (async () => ({
   },
 })) as unknown as Ask;
 
-function fixture(options: { inspectPath?: (cwd: string, path: string) => Promise<PaseoPathInspection>; jev?: Ask; locked?: boolean; openFails?: boolean; context?: PaseoGatekeeperDeps["agentContext"] } = {}) {
+function fixture(options: { gitReadonly?: (cwd: string) => Promise<{ cwd: string; safe: boolean; reason: string | null; requestId: string }>; inspectPath?: (cwd: string, path: string) => Promise<PaseoPathInspection>; jev?: Ask; locked?: boolean; openFails?: boolean; context?: PaseoGatekeeperDeps["agentContext"] } = {}) {
   const history: AutoApproval[] = [];
-  const connection = new EventEmitter<PaseoConnectionEvents>() as EventEmitter<PaseoConnectionEvents> & { respondToPermission: ReturnType<typeof vi.fn>; inspectPath: ReturnType<typeof vi.fn> };
+  const connection = new EventEmitter<PaseoConnectionEvents>() as EventEmitter<PaseoConnectionEvents> & { respondToPermission: ReturnType<typeof vi.fn>; inspectPath: ReturnType<typeof vi.fn>; checkReadonlyGit: ReturnType<typeof vi.fn> };
   connection.respondToPermission = vi.fn(async () => {});
   connection.inspectPath = vi.fn(options.inspectPath ?? inspectOnThisDisk);
+  connection.checkReadonlyGit = vi.fn(options.gitReadonly ?? (async (cwd: string) => ({ cwd, safe: false, reason: "not a repository", requestId: "g" })));
   const lines: Message[] = [];
   const bots = new Map<string, { id: string; name: string; threadId: string; notifications: boolean }>();
   const store = {
@@ -64,6 +65,7 @@ function fixture(options: { inspectPath?: (cwd: string, path: string) => Promise
   const logs: string[] = [];
   startPaseoGatekeeper({
     connection: connection as never,
+    host: { id: "h1", label: () => "Home" },
     store: store as never,
     approvals,
     decider: { ask: jev as unknown as Ask },
@@ -111,6 +113,7 @@ describe("Paseo gatekeeper", () => {
     expect(f.connection.respondToPermission).not.toHaveBeenCalled();
     expect(f.card()).toMatchObject({ title: "A Paseo agent needs your approval", options: ["Allow", "Deny"], requestType: "permission", tool: "Bash" });
     expect(f.card()?.subtitle).toContain(`Fix the build · ${workDir}`);
+    expect(f.card()?.subtitle).toContain("Host: Home");
     expect(f.card()?.subtitle).toContain("curl https://example.com");
     expect(f.notified).toEqual([]);
   });
@@ -145,7 +148,7 @@ describe("Paseo gatekeeper", () => {
     f.approvals.answer(f.card()!.requestId!, "deny");
     await flush();
     expect(f.connection.respondToPermission).toHaveBeenCalledWith("agent-1", "r1", { behavior: "deny" });
-    expect(f.history).toEqual([{ key: "agent-1|r1|answer", agent: "Fix the build", workspace: workDir, what: "rm -rf build", rule: "person", answer: { decision: "deny" } }]);
+    expect(f.history).toEqual([{ key: "h1|agent-1|r1|answer", agent: "Fix the build @ Home", workspace: workDir, what: "rm -rf build", rule: "person", answer: { decision: "deny" } }]);
   });
 
   it("names what the card showed on the line of an answered card with no command or file", async () => {
@@ -165,7 +168,7 @@ describe("Paseo gatekeeper", () => {
       f.approvals.answer(f.lines.findLast((line) => line.card)!.card!.requestId!, "allow");
       await flush();
     }
-    expect(f.history.map((line) => [line.key, line.answer])).toEqual([["agent-1|r1|answer", { decision: "allow" }], ["agent-1|r2|answer", { decision: "allow" }]]);
+    expect(f.history.map((line) => [line.key, line.answer])).toEqual([["h1|agent-1|r1|answer", { decision: "allow" }], ["h1|agent-1|r2|answer", { decision: "allow" }]]);
   });
 
   it("closes the card as unavailable when the verdict cannot reach the agent", async () => {
@@ -222,8 +225,8 @@ describe("Paseo gatekeeper", () => {
     f.connection.emit("permissionRequested", f.shell("r2", "ls -la"));
     await flush();
     expect(f.history).toEqual([
-      { key: `agent-1|đọc file ${join(workDir, ".env")}`, agent: "Fix the build", workspace: workDir, what: `đọc file ${join(workDir, ".env")}`, rule: "env-file-read" },
-      { key: "agent-1|ls -la", agent: "Fix the build", workspace: workDir, what: "ls -la", rule: "read-only-command" },
+      { key: `h1|agent-1|đọc file ${join(workDir, ".env")}`, agent: "Fix the build @ Home", workspace: workDir, what: `đọc file ${join(workDir, ".env")}`, rule: "env-file-read" },
+      { key: "h1|agent-1|ls -la", agent: "Fix the build @ Home", workspace: workDir, what: "ls -la", rule: "read-only-command" },
     ]);
   });
 
@@ -240,7 +243,7 @@ describe("Paseo gatekeeper", () => {
     expect(f.approvals.answer(f.card()!.requestId!, "answer", "SQLite")).toBe("answered");
     await flush();
     expect(f.connection.respondToPermission).toHaveBeenCalledWith("agent-1", "r1", { behavior: "allow", updatedInput: { questions, answers: { "Which database?": "SQLite" } } });
-    expect(f.history).toEqual([{ key: "agent-1|r1|answer", agent: "Fix the build", workspace: workDir, what: "Which database?", rule: "person", answer: { choice: "SQLite" } }]);
+    expect(f.history).toEqual([{ key: "h1|agent-1|r1|answer", agent: "Fix the build @ Home", workspace: workDir, what: "Which database?", rule: "person", answer: { choice: "SQLite" } }]);
   });
 
   it("leaves a question in Paseo when the card is closed without a button, or when it has several questions", async () => {
@@ -293,7 +296,7 @@ describe("Paseo gatekeeper: the privacy hook's read question", () => {
       behavior: "allow", updatedInput: { questions, answers: { [questions[0]!.question]: "Yes, approve once" } },
     });
     expect(f.lines).toEqual([]);
-    expect(f.history).toMatchObject([{ agent: "Fix the build", workspace: workDir, what: `đọc file ${join(workDir, "server.pem")}`, rule: "hook-read-question" }]);
+    expect(f.history).toMatchObject([{ agent: "Fix the build @ Home", workspace: workDir, what: `đọc file ${join(workDir, "server.pem")}`, rule: "hook-read-question" }]);
   });
 
   it.each([
@@ -461,9 +464,84 @@ describe("Paseo gatekeeper: Jev Guard decides what the rules do not allow", () =
   });
 });
 
+describe("Paseo gatekeeper: git reads are checked on the agent's host", () => {
+  const answer = (safe: boolean) => async (cwd: string) => ({ cwd, safe, reason: safe ? null : "core.pager is set", requestId: "g" });
+
+  it("allows a read-only git command when the daemon says the directory is safe, asking for the agent's own directory", async () => {
+    const f = fixture({ gitReadonly: answer(true) });
+    f.connection.emit("permissionRequested", f.shell("r1", "git status"));
+    await flush();
+    expect(f.connection.checkReadonlyGit).toHaveBeenCalledWith(workDir);
+    expect(f.connection.respondToPermission).toHaveBeenCalledWith("agent-1", "r1", { behavior: "allow" });
+    expect(f.lines).toEqual([]);
+  });
+
+  it("puts the git step on a card when the daemon says it is not safe", async () => {
+    const f = fixture({ gitReadonly: answer(false) });
+    f.connection.emit("permissionRequested", f.shell("r1", "git status"));
+    await flush();
+    expect(f.connection.respondToPermission).not.toHaveBeenCalled();
+    expect(f.card()).toBeDefined();
+  });
+
+  it.each([
+    ["throws", async () => { throw new Error("The Paseo client cannot check a git directory"); }],
+    ["answers with something else than safe: true", async (cwd: string) => ({ cwd, safe: "yes" as unknown as boolean, reason: null, requestId: "g" })],
+  ])("does not allow the git step when the check %s", async (_name, gitReadonly) => {
+    const f = fixture({ gitReadonly });
+    f.connection.emit("permissionRequested", f.shell("r1", "git log"));
+    await flush();
+    expect(f.connection.respondToPermission).not.toHaveBeenCalled();
+    expect(f.card()).toBeDefined();
+  });
+
+  it("asks about the directory the shell call names, not the agent's own, passed on exactly as written", async () => {
+    const f = fixture({ gitReadonly: answer(true) });
+    f.connection.emit("permissionRequested", f.request("r1", { type: "shell", command: "git status", cwd: "/elsewhere/repo" }));
+    f.connection.emit("permissionRequested", f.shell("r2", "cd /repo/x && git status"));
+    await flush();
+    expect(f.connection.checkReadonlyGit.mock.calls.map(([dir]) => dir).sort()).toEqual(["/elsewhere/repo", "/repo/x"]);
+    expect(f.connection.respondToPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["a `..` after a link", "cd /repo/link/../x && git status", undefined],
+    ["a `.` segment in the call's cwd", "git status", "/repo/./x"],
+    ["a `..` segment in the call's cwd", "git status", "/repo/link/../x"],
+    ["a repeated slash", "git status", "//repo/x"],
+    ["a trailing slash", "git status", "/repo/x/"],
+    ["a `~`", "git status", "/home/~root/x"],
+    ["a relative cwd", "git status", "sub"],
+    ["a relative cwd that starts with ~", "git status", "~/x"],
+    ["a cwd of only blanks", "git status", "  "],
+    ["an empty cwd", "git status", ""],
+  ])("does not auto-allow a git read with %s, and does not ask the daemon", async (_name, command, cwd) => {
+    const f = fixture({ gitReadonly: answer(true) });
+    f.connection.emit("permissionRequested", f.request("r1", { type: "shell", command, ...(cwd !== undefined ? { cwd } : {}) }));
+    await flush();
+    expect(f.connection.checkReadonlyGit).not.toHaveBeenCalled();
+    expect(f.connection.respondToPermission).not.toHaveBeenCalled();
+    expect(f.card()).toBeDefined();
+  });
+
+  it("does not allow the git step when the reply is about another directory", async () => {
+    const f = fixture({ gitReadonly: async () => ({ cwd: "/other", safe: true, reason: null, requestId: "g" }) });
+    f.connection.emit("permissionRequested", f.shell("r1", "git status"));
+    await flush();
+    expect(f.connection.respondToPermission).not.toHaveBeenCalled();
+    expect(f.card()).toBeDefined();
+  });
+
+  it("does not ask the daemon for a command that runs no git", async () => {
+    const f = fixture({ gitReadonly: answer(false) });
+    f.connection.emit("permissionRequested", f.shell("r1", "ls -la"));
+    await flush();
+    expect(f.connection.checkReadonlyGit).not.toHaveBeenCalled();
+  });
+});
+
 describe("Paseo gatekeeper: a hazard is for the person alone", () => {
-  it("never asks Jev about a git step refused for an unsafe or unreadable git setup", async () => {
-    // The work folder of the test is not a git repository, so the config check cannot vouch for it.
+  it("never asks Jev about a git step the daemon does not call safe", async () => {
     const f = fixture({ jev: scored() });
     f.connection.emit("permissionRequested", f.shell("r1", "git status"));
     await flush();

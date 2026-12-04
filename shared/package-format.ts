@@ -386,7 +386,7 @@ const routineSchema = z.object({
   enabledAfterInstall: z.boolean(),
 });
 
-/** Preset bots: an allowlist. No approval, computer, browser, MCP, apps or model. */
+/** Preset bots: an allowlist. No approval, computer, browser, MCP, apps or model; the one switch it may set is the Paseo tools. */
 const presetSchema = z.object({
   key,
   name: oneLine(100),
@@ -397,6 +397,7 @@ const presetSchema = z.object({
     description: optionalText(4_000),
     soul: soulSchema.optional(),
     appearance: appearanceSchema.optional(),
+    paseoTools: z.boolean().optional(),
   }),
   playbooks: z.array(key).max(40).optional(),
   skills: z.array(skillName).max(AGENT_MAX_SKILLS).optional(),

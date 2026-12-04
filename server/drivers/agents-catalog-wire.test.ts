@@ -66,6 +66,9 @@ function profiles(): Record<string, Profile> {
   // The plan's included app hosting reaches only a Cloud home the Admin wired for it; the fullest profile carries it.
   all["skills+shared+voice+x+team+images+hosting"] = { env: { ...all["skills+shared+voice+x+team+images"]!.env, OMB_APP_HOSTING: "1" } };
   all["default+hosting"] = { env: { ...all.default!.env, OMB_APP_HOSTING: "1" } };
+  // A bot whose Paseo tools switch is on; the fullest profile carries it.
+  all["default+paseo"] = { env: { ...all.default!.env, OMB_PASEO_TOOLS: "1" } };
+  all["skills+shared+voice+x+team+images+hosting+paseo"] = { env: { ...all["skills+shared+voice+x+team+images+hosting"]!.env, OMB_PASEO_TOOLS: "1" } };
   // A bot whose person turned groups off; the fullest profile has every group on.
   all["default+tools-off"] = { env: { ...all.default!.env, OMB_TOOLS_OFF: "pages,meetings" } };
   return all;
@@ -83,7 +86,8 @@ const RESEARCH_TOOLS = ["x_search", "research_search", "research_endpoint", "res
 /** Only on the person's own Cloud: never on the fullest profile, a Team Cloud's. */
 const OWN_CLOUD_TOOLS = ["ask_for_computer"];
 /** The fullest profile, checked in whole; every other one is pinned by tool names, bytes and sha256. */
-const FULL = "skills+shared+voice+x+team+images+hosting";
+const FULL = "skills+shared+voice+x+team+images+hosting+paseo";
+const PASEO_TOOLS = ["list_hosts", "list_workspaces", "create_workspace", "create_agent", "send_agent_prompt", "get_agent_status", "get_agent_activity", "wait_for_agent", "list_skills"];
 
 /** Bytes when the budget was last set; a profile may move at most 2% either way (lower it to lock in a win). */
 const BUDGET_BASELINE: Record<string, number> = {
@@ -117,6 +121,8 @@ const BUDGET_BASELINE: Record<string, number> = {
   "default+images": 60010,
   "skills+shared+voice+x+team+images+hosting": 71107,
   "default+hosting": 59808,
+  "default+paseo": 63265,
+  "skills+shared+voice+x+team+images+hosting+paseo": 76268,
   "default+tools-off": 53040,
 };
 
@@ -206,7 +212,7 @@ describe("agents proxy tools/list golden", () => {
       expect(at, name).toBeGreaterThan(-1);
       const waits = PROFILES[name]!.env.OMB_ROOM === "1" ? [] : ["wait_until", "list_waits", "cancel_wait"];
       expect(names.slice(at + 1, at + 1 + waits.length), name).toEqual(waits);
-      expect(names.filter((tool) => /wait/.test(tool) && tool !== "assignment_status"), name).toEqual(waits);
+      expect(names.filter((tool) => /wait/.test(tool) && tool !== "assignment_status" && !PASEO_TOOLS.includes(tool)), name).toEqual(waits);
     }
   });
 
@@ -274,6 +280,21 @@ describe("agents proxy tools/list golden", () => {
     expect(names(wires["default+hosting"]!).filter((tool) => !HOSTING_TOOLS.includes(tool))).toEqual(names(wires.default!));
     for (const [name, profile] of Object.entries(PROFILES)) {
       for (const tool of HOSTING_TOOLS) expect(names(wires[name]!).includes(tool), `${name}: ${tool}`).toBe(profile.env.OMB_APP_HOSTING === "1");
+    }
+  });
+
+  it("mounts the nine Paseo tools only for a bot whose Paseo tools switch is on, adds nothing else, and none answers a permission", () => {
+    const names = (wire: string) => toolsOf(wire).map((tool) => tool.name);
+    expect(names(wires["default+paseo"]!).filter((tool) => !PASEO_TOOLS.includes(tool))).toEqual(names(wires.default!));
+    expect(names(wires["default+paseo"]!).filter((tool) => PASEO_TOOLS.includes(tool))).toEqual(PASEO_TOOLS);
+    for (const [name, profile] of Object.entries(PROFILES)) {
+      for (const tool of PASEO_TOOLS) expect(names(wires[name]!).includes(tool), `${name}: ${tool}`).toBe(profile.env.OMB_PASEO_TOOLS === "1");
+    }
+    type SchemaTool = Tool & { inputSchema: { properties: Record<string, unknown>; required: string[] } };
+    for (const tool of (toolsOf(wires["default+paseo"]!) as SchemaTool[]).filter((one) => PASEO_TOOLS.includes(one.name))) {
+      expect(Object.keys(tool.inputSchema.properties), tool.name).not.toEqual(expect.arrayContaining(["requestId"]));
+      expect(JSON.stringify(tool), tool.name).not.toMatch(/respond_to_permission|behavior|requestId/);
+      expect(tool.inputSchema.required.includes("host"), tool.name).toBe(tool.name !== "list_hosts");
     }
   });
 

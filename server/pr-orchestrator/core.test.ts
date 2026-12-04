@@ -10,7 +10,7 @@ import { counterIds, DEFAULT_PR_KEY, ev, fakeClock, SHA_A, SHA_B } from "./testi
 import { creation, fakeRuntime, FAKE_OWNER } from "./testing/fake-runtime.ts";
 import { recordingPorts } from "./testing/recording-ports.ts";
 import { manualTimer } from "./testing/manual-timer.ts";
-import type { CommandRecord } from "./types.ts";
+import { prKey, type CommandRecord } from "./types.ts";
 
 let dir: string;
 let cores: OrchestratorCore[];
@@ -246,6 +246,22 @@ describe("orchestrator core adapters", () => {
     expect(bound()).toHaveLength(2);
     await session.core.stop();
     expect(runtime.subscribers()).toBe(0);
+  });
+
+  it("lets a timeline backfill fill an empty owner but never replace a saved owner, whichever host it came from", async () => {
+    const runtime = fakeRuntime();
+    const session = start(ADAPTERS_ON, attachedWith({ runtime: runtime.port }));
+    const owner = () => session.core.pr(DEFAULT_PR_KEY)?.record.owner;
+    runtime.create(creation("github", "acme/widgets", 1, { ...FAKE_OWNER, hostId: "srv-a", agentId: "late", boundBy: "backfill" }));
+    expect(owner()).toMatchObject({ hostId: "srv-a", agentId: "late" });
+    runtime.create(creation("github", "acme/widgets", 1, { ...FAKE_OWNER, hostId: "srv-b", agentId: "other", boundBy: "backfill" }));
+    runtime.create(creation("github", "acme/widgets", 1, { ...FAKE_OWNER, hostId: "srv-a", agentId: "another", boundBy: "backfill" }));
+    expect(owner()).toMatchObject({ hostId: "srv-a", agentId: "late" });
+
+    runtime.create(creation("gitlab", "acme/widgets", 2, { ...FAKE_OWNER, hostId: "local", agentId: "legacy", boundBy: "claim" }));
+    runtime.create(creation("gitlab", "acme/widgets", 2, { ...FAKE_OWNER, hostId: "srv-b", agentId: "intruder", boundBy: "backfill" }));
+    expect(session.core.pr(prKey("gitlab", "acme/widgets", 2))?.record.owner).toMatchObject({ hostId: "local", agentId: "legacy" });
+    await session.core.stop();
   });
 
   it("drops a creation report while binding owners is off", () => {

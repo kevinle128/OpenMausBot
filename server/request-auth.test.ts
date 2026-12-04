@@ -18,6 +18,7 @@ import {
   isLoopbackHost,
   isProxied,
   isSameOrigin,
+  memberBotPatchViolation,
   provesSameOrigin,
   parseCookies,
   requestOrigin,
@@ -246,6 +247,9 @@ describe("scopes", () => {
     // X research counts against the Cloud plan's X calls: a paired phone may not switch it on.
     expect(clientBotPatchViolation({ xResearch: true })).toBe("xResearch");
     expect(clientBotPatchViolation({ recordBrowserSteps: true })).toBe("recordBrowserSteps");
+    // Paseo tools start agents that run commands on the person's hosts: an admin's switch, never a phone's or a member's.
+    expect(clientBotPatchViolation({ paseoTools: true })).toBe("paseoTools");
+    expect(memberBotPatchViolation({ paseoTools: true }, "edit")).toBe("paseoTools");
     expect(clientBotPatchViolation([])).toBe("body");
     // A Team Cloud member changes no team bot's look, which everyone sees; their own MausBot's they do.
     expect(clientBotPatchViolation({ color: "blue" }, false, true)).toBe("color");

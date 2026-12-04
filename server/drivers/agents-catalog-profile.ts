@@ -15,6 +15,8 @@ export interface CatalogProfile {
    * on): research_search, research_endpoint and research_call are mounted too. Absent means off. */
   research?: boolean;
   cloudHome: boolean;
+  /** This bot's Paseo tools switch is on: the tools that start agents on the person's Paseo hosts are mounted. Absent means off. */
+  paseoTools?: boolean;
   memoryEnabled?: boolean;
   /** The section's Chief of Staff; the server refuses Chief-only tools to every other bot. */
   chief: boolean;
@@ -50,6 +52,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     xResearch: env.OMB_X_RESEARCH === "1",
     research: env.OMB_RESEARCH === "1",
     cloudHome: env.OMB_CLOUD_HOME === "1",
+    paseoTools: env.OMB_PASEO_TOOLS === "1",
     memoryEnabled: env.OMB_MEMORY_ENABLED !== "0",
     chief: env.OMB_CHIEF_OF_STAFF === "1",
     botId: env.OMB_BOT_ID ?? "",

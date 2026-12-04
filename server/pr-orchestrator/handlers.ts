@@ -17,8 +17,10 @@ export interface CommandContext {
   config: RepoConfig;
   now: number;
   ports: OrchestratorPorts;
-  /** Records owner.bound for this PR. A no-op for a subject that is not a PR. */
-  bindOwner(owner: Owner): void;
+  /** Records owner.bound for this PR and returns the owner now in force: the saved one when a backfill is refused. Returns `owner` for a subject that is not a PR. */
+  bindOwner(owner: Owner): Owner;
+  /** The owner the store holds for this PR now, which may have been bound after `record` was read. Null for a subject that is not a PR. */
+  currentOwner(): Owner | null;
   /** True when the port's switch is on, whether or not its adapter is attached yet. */
   installed: { forge(provider: Provider): boolean; notifier: boolean; runtime: boolean };
   /** `<repo>#<number>` for a PR; for another subject, the label of its last event, else `<kind>:<id>`. */

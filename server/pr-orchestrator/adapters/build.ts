@@ -1,4 +1,4 @@
-import type { PaseoConnection } from "../../paseo/connection.ts";
+import type { PaseoHosts } from "../../paseo/hosts/service.ts";
 import type { ExternalApprovals } from "../../external-approvals.ts";
 import type { Notification } from "../../notify.ts";
 import type { Store } from "../../store.ts";
@@ -15,9 +15,12 @@ export interface InboxParts {
   notify(notification: Notification | null, how?: { routine?: boolean }): void;
 }
 
+/** The saved Paseo hosts the runtime follows. */
+export type PaseoHostLookup = Pick<PaseoHosts, "list" | "connection" | "on" | "off">;
+
 /** What the server hands to the host once, at start-up. An install without Paseo or without the Inbox gets no such adapter. */
 export interface AttachParts {
-  paseo?: PaseoConnection | null;
+  paseo?: PaseoHostLookup | null;
   inbox?: InboxParts;
 }
 

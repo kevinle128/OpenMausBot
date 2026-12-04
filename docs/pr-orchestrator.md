@@ -50,9 +50,9 @@ Before the first routine:
    `paseo --version`. `paseo` 0.16.0 or newer has `send --behavior steer`. The
    bot that owns the routine runs on that computer (`runOn` set to `maus`).
 3. For `pr.owner`, set `adapters.runtime.enabled` to true and leave
-   `bindOwners` true in `pr-orchestrator.json`, and start MausBot with
-   `OMB_PASEO_BRIDGE=1`. Without these, `pr.owner` is null and the instruction
-   skips the note.
+   `bindOwners` true in `pr-orchestrator.json`, and add at least one Paseo host in
+   **Apps → Developer tools → Paseo**. Without these, `pr.owner` is null and the
+   instruction skips the note.
 
 The bot runs at Full access. The instruction above is the approval for the
 merge. Test is a dry run on the latest stored event that matches: the bot says
@@ -364,11 +364,13 @@ you in the Inbox.
 
 ### Paseo
 
-With `adapters.runtime.enabled`, MausBot uses the Paseo connection that it
-already has. That connection exists only when `OMB_PASEO_BRIDGE=1`; without it,
-the port keeps waiting.
+With `adapters.runtime.enabled`, MausBot uses the Paseo hosts you added in
+**Apps → Developer tools → Paseo**: one runtime for each enabled host, and hosts
+added, enabled, disabled or removed later are followed. Without at least one
+enabled host, the port keeps waiting.
 
-- **Who owns a PR.** The owner is the Paseo session that opened the PR. MausBot
+- **Who owns a PR.** The owner is the Paseo session that opened the PR, on any
+  host, and it is bound to the id of that host's daemon. MausBot
   reads the end of an agent's timeline for a successful `gh pr create`,
   `glab mr create`, a `POST` through `gh api` or `glab api`, or a create-PR
   tool. Only the URL in the call's output counts. A URL that a command only
@@ -391,10 +393,15 @@ the port keeps waiting.
   the same message sends nothing. MausBot does not wait for an idle agent.
 - **When it cannot send.** An archived, closed or removed agent gives `skipped`
   ("owner session gone"). A down daemon, or a list that is not complete yet,
-  makes the command wait.
+  makes the command wait. A message goes only to the host whose daemon the owner
+  is bound to, never to another one.
 - **New agents.** `Instruct` with `to: "new-agent"` creates one Paseo agent with
   the command id as its idempotency key, so a retry gives the same agent. It
-  starts in the owner's folder and workspace when the PR has a live owner.
+  starts in the owner's folder and workspace, and on the owner's host, when the PR
+  has a live owner. Otherwise it starts on the first connected host.
+- **Old bindings.** A PR bound before hosts existed has the host id `"local"`.
+  That matches no host. Nothing is sent to it, `TellOwner` is skipped, and the log
+  says so once. MausBot does not rebind it.
 - **Before you switch it on.** Run `paseo --version` on the Mac mini. A daemon
   that predates message ids can deliver a retried message twice.
 

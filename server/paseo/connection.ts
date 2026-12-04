@@ -1,14 +1,9 @@
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { PaseoAgent, PaseoAgentPermissionResponse } from "@getpaseo/client";
-import {
-  DaemonClient,
-  type AgentAttentionRequiredNotification,
-  type ConnectionState,
-  type DaemonClientConfig,
-  type FetchAgentsEntry,
+import type {
+  AgentAttentionRequiredNotification,
+  ConnectionState,
+  FetchAgentsEntry,
 } from "@getpaseo/client/internal/daemon-client";
 
 export type PaseoPermissionRequest = PaseoAgent["pendingPermissions"][number];
@@ -58,14 +53,25 @@ export interface PaseoClientPort {
     subscribe(observer: AgentSubscriptionObserver): () => void;
     release(): Promise<void>;
   };
+  /** The daemon's own id, known after the first connect. */
+  getLastServerInfoMessage?(): { serverId: string } | null;
   onAgentAttentionRequired(handler: (notification: AgentAttentionRequiredNotification) => void): () => void;
   respondToPermission(agentId: string, requestId: string, response: PaseoPermissionResponse): Promise<void>;
   /** Absent from a client that predates the daemon request `fs.path.inspect.request`. */
   inspectPath?(cwd: string, path: string, options?: { timeout?: number }): Promise<PaseoPathInspection>;
+  /** Absent from a client that predates the daemon request `git.readonly.check.request`. */
+  checkReadonlyGit?(cwd: string, options?: { requestId?: string; timeout?: number }): Promise<PaseoReadonlyGitCheck>;
   /** Tests that do not need them leave these out. */
   sendAgentMessage?(agentId: string, text: string, options?: { messageId?: string; activeTurnBehavior?: "steer" | "interrupt" }): Promise<unknown>;
   updateAgent?(agentId: string, updates: { name?: string; labels?: Record<string, string> }): Promise<void>;
   createAgent?(options: PaseoCreateAgentOptions): Promise<PaseoAgent>;
+  /** One page of the workspaces the daemon lists. */
+  fetchWorkspaces?(options?: { includeBackground?: boolean }): Promise<{ entries: PaseoWorkspace[]; pageInfo: { hasMore: boolean } }>;
+  findWorkspace?(workspaceId: string): Promise<PaseoWorkspace | null>;
+  createWorkspace?(input: PaseoCreateWorkspaceInput): Promise<{ workspace: PaseoWorkspace | null; error?: string | null }>;
+  fetchAgent?(agentId: string): Promise<{ agent: PaseoAgent } | null>;
+  waitForFinish?(agentId: string, timeoutMs?: number): Promise<PaseoFinish>;
+  getAgentSkillsStatus?(): Promise<{ available: string[]; installed: string[] }>;
   fetchAgentTimeline?(agentId: string, options?: { direction?: "tail" | "after"; limit?: number; projection?: "projected" }): Promise<{
     entries: Array<{ item: { type: string; text?: unknown; name?: unknown; status?: unknown; detail?: { type?: string; command?: unknown; filePath?: unknown; [field: string]: unknown } } }>;
   }>;
@@ -73,8 +79,34 @@ export interface PaseoClientPort {
 
 export type PaseoPermissionResponse = PaseoAgentPermissionResponse;
 
+/** A workspace as the daemon lists it: the fields OpenMausBot reads. */
+export interface PaseoWorkspace {
+  id: string;
+  name: string;
+  projectDisplayName?: string;
+  projectRootPath: string;
+  workspaceDirectory?: string;
+  workspaceKind: string;
+  background?: boolean;
+}
+
+/** An existing local directory, or a new Paseo-managed worktree cut from a repository. */
+export type PaseoCreateWorkspaceInput = {
+  title?: string;
+  idempotencyKey?: string;
+  source: { kind: "directory"; path: string } | { kind: "worktree"; cwd: string; branchName?: string; baseBranch?: string };
+};
+
+/** How a wait for an agent ended; `lastMessage` is what the agent wrote last and is untrusted data. */
+export interface PaseoFinish {
+  status: "idle" | "error" | "permission" | "timeout";
+  error: string | null;
+  lastMessage: string | null;
+}
+
 /** What a new agent needs. The daemon returns the same agent for a repeated `idempotencyKey`. */
 export interface PaseoCreateAgentOptions {
+  title?: string;
   provider: string;
   cwd: string;
   workspaceId?: string;
@@ -95,11 +127,18 @@ export interface PaseoPathInspection {
   error: string | null;
 }
 
+/** What the daemon says about running git reads in a directory on its machine: `safe` is true only when no git setting or hook there
+ * would make a read run another program; `reason` says why not. */
+export interface PaseoReadonlyGitCheck {
+  cwd: string;
+  safe: boolean;
+  reason: string | null;
+  requestId: string;
+}
+
 export interface PaseoConnectionOptions {
-  url?: string;
-  paseoHome?: string;
-  /** Replaced by tests. */
-  createClient?: (config: DaemonClientConfig) => PaseoClientPort;
+  /** Builds a fresh client for each attempt; the caller owns the address and the password. */
+  createClient: () => PaseoClientPort;
   /** Wait before the next fresh client after the daemon refused this one. */
   restartBackoffMs?: { base: number; max: number };
   log?: (message: string) => void;
@@ -121,24 +160,8 @@ export const SECRETS_APPROVAL_NOTICE_PREFIX = "already approved omb secrets:";
 const LEGACY_APPROVAL_NOTICE_PREFIX = "already approved ak secrets:";
 const APPROVAL_NOTICE_PREFIXES = [SECRETS_APPROVAL_NOTICE_PREFIX, LEGACY_APPROVAL_NOTICE_PREFIX];
 
-export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
-
-export function paseoHomeDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PASEO_HOME || join(homedir(), ".paseo");
-}
-
-/** The daemon rewrites this file on every start, so each connection attempt reads it again. */
-export function readPaseoLocalCredential(paseoHome: string): string | undefined {
-  try {
-    const token = readFileSync(join(paseoHome, "local-credential"), "utf8").trim();
-    return /^[A-Za-z0-9_-]{43}$/.test(token) ? token : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
-  private readonly options: Required<Pick<PaseoConnectionOptions, "url" | "paseoHome">> & PaseoConnectionOptions;
+  private readonly options: PaseoConnectionOptions;
   private client: PaseoClientPort | null = null;
   private stopped = true;
   private loop: Promise<void> | null = null;
@@ -150,16 +173,30 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
   /** `agentId/requestId` of every request we answered, with the time the mute ends. */
   private readonly responded = new Map<string, number>();
 
-  constructor(options: PaseoConnectionOptions = {}) {
+  constructor(options: PaseoConnectionOptions) {
     super();
-    this.options = {
-      ...options,
-      url: options.url ?? DEFAULT_PASEO_URL,
-      paseoHome: options.paseoHome ?? paseoHomeDir(),
-    };
+    this.options = options;
   }
 
   private isUp = false;
+  private daemonId: string | null = null;
+  private failure: string | null = null;
+  private failureKind: FailureCode | null = null;
+
+  /** The daemon's own id, once it has connected; kept across reconnects. */
+  get serverId(): string | null {
+    return this.daemonId;
+  }
+
+  /** Why the last attempt failed; null after a connect. */
+  get lastError(): string | null {
+    return this.failure;
+  }
+
+  /** The fixed code behind `lastError`, without the sentence around it; null after a connect. */
+  get lastErrorCode(): FailureCode | null {
+    return this.failureKind;
+  }
 
   get connected(): boolean {
     return this.isUp;
@@ -225,6 +262,46 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
     return client.createAgent(options);
   }
 
+  /** One page of the daemon's workspaces; `more` is true when the daemon holds further pages. */
+  async listWorkspaces(): Promise<{ workspaces: PaseoWorkspace[]; more: boolean }> {
+    const client = this.up("fetchWorkspaces");
+    const page = await client.fetchWorkspaces!();
+    return { workspaces: page.entries, more: page.pageInfo.hasMore };
+  }
+
+  async findWorkspace(workspaceId: string): Promise<PaseoWorkspace | null> {
+    return this.up("findWorkspace").findWorkspace!(workspaceId);
+  }
+
+  async createWorkspace(input: PaseoCreateWorkspaceInput): Promise<PaseoWorkspace> {
+    const result = await this.up("createWorkspace").createWorkspace!(input);
+    if (!result.workspace) throw new Error(result.error || "The Paseo daemon did not create the workspace");
+    return result.workspace;
+  }
+
+  /** The agent as the daemon holds it now, or null when it does not know the id. */
+  async getAgent(agentId: string): Promise<PaseoAgent | null> {
+    return (await this.up("fetchAgent").fetchAgent!(agentId))?.agent ?? null;
+  }
+
+  /** Waits for the agent's turn to end, at most `timeoutMs`. */
+  async waitForFinish(agentId: string, timeoutMs: number): Promise<PaseoFinish> {
+    return this.up("waitForFinish").waitForFinish!(agentId, timeoutMs);
+  }
+
+  /** The names of the skills the daemon's host manages, and which of them are installed there. */
+  async listSkills(): Promise<{ available: string[]; installed: string[] }> {
+    return this.up("getAgentSkillsStatus").getAgentSkillsStatus!();
+  }
+
+  /** The live client when it can do `method`; otherwise a plain error. */
+  private up(method: keyof PaseoClientPort): PaseoClientPort {
+    const client = this.client;
+    if (!client || !this.isUp) throw new Error("The Paseo daemon is not connected");
+    if (!client[method]) throw new Error(`The Paseo client cannot ${method}`);
+    return client;
+  }
+
   /** Keeps the last 500 texts OpenMausBot sent, dropping the oldest first. */
   private rememberSent(text: string): void {
     this.sentByUs.delete(text);
@@ -240,6 +317,16 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
     return page.entries.map(({ item }) => ({ type: item.type, ...(item.name === undefined ? {} : { name: item.name }), ...(item.status === undefined ? {} : { status: item.status }), ...(item.detail ? { detail: item.detail } : {}) }));
   }
 
+  /** The last `limit` timeline items of an agent as the tools show them: `timelineTail` plus what a message says. */
+  async recentActivity(agentId: string, limit: number): Promise<Array<PaseoTimelineItem & { text?: string }>> {
+    const client = this.up("fetchAgentTimeline");
+    const page = await client.fetchAgentTimeline!(agentId, { direction: "tail", limit, projection: "projected" });
+    return page.entries.map(({ item }) => ({
+      type: item.type, ...(typeof item.text === "string" ? { text: item.text } : {}), ...(item.name === undefined ? {} : { name: item.name }),
+      ...(item.status === undefined ? {} : { status: item.status }), ...(item.detail ? { detail: item.detail } : {}),
+    }));
+  }
+
   /** What the daemon, on the machine the agent works on, says is at `path` (relative to `cwd`). Rejects when the daemon is not
    * connected, does not know the request, does not answer in time or fails: the caller then takes nothing for granted. */
   async inspectPath(cwd: string, path: string): Promise<PaseoPathInspection> {
@@ -253,6 +340,26 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
         client.inspectPath(cwd, path, { timeout }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("The Paseo daemon did not answer a path inspection")), timeout);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** What the daemon, on the machine the agent works on, says about git reads in `cwd`. Rejects when the daemon is not connected, does
+   * not know the request, does not answer in time or fails: the caller then takes nothing for granted. */
+  async checkReadonlyGit(cwd: string, options: { requestId?: string; timeout?: number } = {}): Promise<PaseoReadonlyGitCheck> {
+    const client = this.client;
+    if (!client || !this.isUp) throw new Error("The Paseo daemon is not connected");
+    if (!client.checkReadonlyGit) throw new Error("The Paseo client cannot check a git directory");
+    const timeout = options.timeout ?? this.options.inspectTimeoutMs ?? INSPECT_PATH_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        client.checkReadonlyGit(cwd, { ...(options.requestId ? { requestId: options.requestId } : {}), timeout }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("The Paseo daemon did not answer a git check")), timeout);
         }),
       ]);
     } finally {
@@ -296,6 +403,11 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
     return { ...(firstPrompt ? { firstPrompt } : {}), recent: recent.slice(-6) };
   }
 
+  private fail(client: PaseoClientPort | null): void {
+    this.failureKind = failureCode(client);
+    this.failure = failureMessage(this.failureKind);
+  }
+
   private now(): number {
     return (this.options.now ?? Date.now)();
   }
@@ -304,34 +416,25 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
     this.options.log?.(message);
   }
 
-  private createClient(): PaseoClientPort {
-    const config: DaemonClientConfig = {
-      url: this.options.url,
-      clientId: `omb-paseo-bridge-${process.pid}`,
-      clientType: "cli",
-      localCredential: () => readPaseoLocalCredential(this.options.paseoHome),
-      reconnect: { enabled: true, baseDelayMs: 1_000, maxDelayMs: 15_000 },
-    };
-    return this.options.createClient?.(config) ?? (new DaemonClient(config) as unknown as PaseoClientPort);
-  }
-
   private async run(): Promise<void> {
     const backoff = this.options.restartBackoffMs ?? { base: 2_000, max: 30_000 };
     let delay = backoff.base;
     while (!this.stopped) {
-      const client = this.createClient();
-      this.client = client;
+      let client: PaseoClientPort | null = null;
       try {
+        client = this.options.createClient();
+        this.client = client;
         const lasted = await this.session(client);
         if (lasted) delay = backoff.base;
-      } catch (error) {
-        this.log(`paseo bridge: connection failed: ${describe(error)}`);
+      } catch {
+        this.fail(client);
+        this.log(`paseo bridge: connection failed: ${this.failure}`);
       } finally {
         this.isUp = false;
         this.client = null;
         this.pending.clear();
         this.responded.clear();
-        await client.close().catch(() => {});
+        await client?.close().catch(() => {});
       }
       if (this.stopped) break;
       await this.sleep(delay);
@@ -348,6 +451,9 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
     const detachStatus = client.subscribeConnectionStatus((status) => {
       if (status.status === "connected") {
         this.isUp = true;
+        this.failure = null;
+        this.failureKind = null;
+        this.daemonId = client.getLastServerInfoMessage?.()?.serverId ?? this.daemonId;
         this.log("paseo bridge: connected");
         this.emit("connected");
       } else if (status.status === "disconnected") {
@@ -355,7 +461,14 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
         this.isUp = false;
         this.pending.clear();
         if (wasUp) this.emit("disconnected", status.reason);
-        if (client.authFailureReason) finished?.();
+        if (client.authFailureReason) {
+          this.fail(client);
+          finished?.();
+        } else if (NOBODY_THERE.test(status.reason ?? "")) {
+          // The SDK keeps retrying by itself, so the session goes on; only the fixed code is kept, never its text.
+          this.failureKind = "unreachable";
+          this.failure = failureMessage("unreachable");
+        }
       } else if (status.status === "disposed") {
         finished?.();
       }
@@ -376,7 +489,7 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
           });
         },
         update: (message) => this.receive(message),
-        error: (error) => this.log(`paseo bridge: agent subscription error: ${describe(error)}`),
+        error: () => this.log("paseo bridge: agent subscription error"),
       });
       await Promise.race([subscription.ready, done]);
       established = this.isUp;
@@ -451,6 +564,22 @@ const splitRespondedKey = (key: string): [string, string] => {
   return [key.slice(0, at), key.slice(at + 1)];
 };
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** What the SDK says in a disconnect reason when nothing answers at the address. */
+export const NOBODY_THERE = /\b(ECONNREFUSED|EHOSTUNREACH|ENOTFOUND)\b/;
+
+/** The codes a retry cannot fix: the daemon answered and refused, or the address is not one. `unreachable` may pass by itself. */
+export const PERMANENT_FAILURES: ReadonlySet<FailureCode> = new Set(["incorrect_password", "password_required", "auth_refused", "invalid_connection"]);
+
+export type FailureCode = "incorrect_password" | "password_required" | "auth_refused" | "unreachable" | "invalid_connection";
+
+/** Why a client failed, as one fixed code. The SDK's own text can carry the address or the password, so it is never passed on. */
+export function failureCode(client: PaseoClientPort | null): FailureCode {
+  if (!client) return "invalid_connection";
+  const reason = client.authFailureReason;
+  if (!reason) return "unreachable";
+  return reason === "incorrect_password" || reason === "password_required" ? reason : "auth_refused";
+}
+
+function failureMessage(code: FailureCode): string {
+  return code === "unreachable" || code === "invalid_connection" ? code : `The daemon refused the connection: ${code}`;
 }

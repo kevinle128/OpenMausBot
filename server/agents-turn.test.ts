@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { TOOL_BRIDGE_ENV } from "./drivers/agents-bridge.ts";
+import { PASEO_TOOL_NAMES } from "./drivers/agents-paseo-tools.ts";
 import { agentsMcp } from "./drivers/agents-mcp.ts";
 import { agentsServerEnv, botDrivenConversation, COMPUTER_OFF_REFUSAL, computerPickRefusal, directTurnKind, roomSkillsRefusal, type AgentsConversation, type AgentsTurn } from "./agents-turn.ts";
 
@@ -83,6 +84,44 @@ describe("one conversation's agents tools", () => {
     expect(await names({ ...CHAT, host: { ...HOST, research: false } })).toEqual(["x_search"]);
     expect(await names({ ...CHAT, host: { ...HOST, x: false } })).toEqual([]);
     expect(await names({ ...CHAT, bot: { ...CHAT.bot, xResearch: false } })).toEqual([]);
+  });
+
+  it("lists no Paseo tool for a new bot or one saved before the switch, and with it on lists exactly those tools and none for a permission", async () => {
+    const names = async (conversation: AgentsConversation) =>
+      (JSON.parse((await everyTurn(conversation))[0]!.wire) as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name).filter((tool) => PASEO_TOOL_NAMES.has(tool));
+    expect(CHAT.bot).not.toHaveProperty("paseoTools");
+    expect(await names(CHAT)).toEqual([]);
+    expect(await names({ ...CHAT, bot: { ...CHAT.bot, paseoTools: false } })).toEqual([]);
+    const [first] = await everyTurn(CHAT);
+    expect(first!.env.OMB_PASEO_TOOLS).toBe("0");
+    const on = { ...CHAT, bot: { ...CHAT.bot, paseoTools: true } };
+    const turns = await everyTurn(on);
+    for (const { kind, env, wire } of turns) {
+      expect(env.OMB_PASEO_TOOLS, kind).toBe("1");
+      expect(wire, kind).toBe(turns[0]!.wire);
+    }
+    expect(await names(on)).toEqual(["list_hosts", "list_workspaces", "create_workspace", "create_agent", "send_agent_prompt", "get_agent_status", "get_agent_activity", "wait_for_agent", "list_skills"]);
+    const mounted = (JSON.parse(turns[0]!.wire) as { tools: Array<{ name: string }> }).tools.filter((tool) => PASEO_TOOL_NAMES.has(tool.name));
+    expect(JSON.stringify(mounted)).not.toMatch(/respond_to_permission|requestId|behavior/);
+  });
+
+  it("refuses a call to a Paseo tool the turn was not given", async () => {
+    const [first] = await everyTurn(CHAT);
+    const answer = await agentsMcp(first!.env)({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "create_agent", arguments: { host: "Home", title: "t", provider: "codex", initialPrompt: "x", workspaceId: "w" } } });
+    expect(answer).toMatchObject({ error: { message: "Unknown tool: create_agent" } });
+  });
+
+  it("reaches the Paseo tools through the tool bridge only for a bot with the switch on", async () => {
+    const text = async (conversation: AgentsConversation, name: string, args: Record<string, unknown>) => {
+      const [first] = await everyTurn(conversation, { [TOOL_BRIDGE_ENV]: "1" });
+      const answer = await agentsMcp(first!.env)({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } }) as { result: { content: Array<{ text: string }> } };
+      return answer.result.content[0]!.text;
+    };
+    const on = { ...CHAT, bot: { ...CHAT.bot, paseoTools: true } };
+    expect(await text(on, "find_tool", { query: "create_agent" })).toContain("Start a coding agent on a Paseo host");
+    expect(await text(on, "use_tool", { name: "create_agent", arguments: { host: "Home" } })).not.toContain("Unknown tool");
+    expect(await text(CHAT, "find_tool", { query: "create_agent" })).not.toContain("Start a coding agent on a Paseo host");
+    expect(await text(CHAT, "use_tool", { name: "create_agent", arguments: { host: "Home" } })).toBe("Unknown tool: create_agent");
   });
 
   it("leaves out the tool groups the bot's person turned off, on every kind of turn, and only for that bot", async () => {

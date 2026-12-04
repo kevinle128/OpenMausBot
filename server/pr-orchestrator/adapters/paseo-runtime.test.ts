@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PaseoConnection } from "../../paseo/connection.ts";
-import { agentSnapshot, connectedFake, type FakePaseoClient } from "../testing/fake-paseo-client.ts";
+import { agentSnapshot, connectedFake, type FakePaseoClient } from "../../paseo/testing/fake-paseo-client.ts";
 import type { Owner } from "../types.ts";
 import { createPaseoRuntime } from "./paseo-runtime.ts";
 
-const OWNER: Owner = { runtime: "paseo", hostId: "local", agentId: "a1", workspaceId: "ws-a1", projectId: null, harness: "claude", model: "opus", cwd: "/work/a1", boundBy: "provenance", boundAt: 0 };
+const OWNER: Owner = { runtime: "paseo", hostId: "srv-test", agentId: "a1", workspaceId: "ws-a1", projectId: null, harness: "claude", model: "opus", cwd: "/work/a1", boundBy: "provenance", boundAt: 0 };
 
 let stops: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const stop of stops) await stop(); stops = []; });
@@ -12,7 +12,7 @@ afterEach(async () => { for (const stop of stops) await stop(); stops = []; });
 async function setup() {
   const { client, connection } = await connectedFake();
   const logs: string[] = [];
-  const runtime = createPaseoRuntime({ connection, log: line => logs.push(line), now: Date.now, gitlabHosts: () => ["git.oceanlabs.dev"] });
+  const runtime = createPaseoRuntime({ connection, hostId: () => "srv-test", log: line => logs.push(line), now: Date.now, gitlabHosts: () => ["git.oceanlabs.dev"] });
   stops.push(() => runtime.stop(), () => connection.stop());
   client.snapshot([agentSnapshot("a1")]);
   return { client, connection: connection as PaseoConnection, runtime, logs };
@@ -68,8 +68,10 @@ describe("Paseo runtime", () => {
       client.sendError = new Error(`${code}: held`);
       expect(await runtime.send(OWNER, "x", { messageId: "m" })).toBe("delivered");
     }
-    client.sendError = new Error("socket reset");
-    await expect(runtime.send(OWNER, "x", { messageId: "m" })).rejects.toThrow("socket reset");
+    client.sendError = new Error("ws://10.0.0.5:6767 refused password=hunter2");
+    const failure = await runtime.send(OWNER, "x", { messageId: "m" }).catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("the Paseo daemon did not take the message");
     client.sendError = new Error("The Paseo daemon is not connected");
     await expect(runtime.send(OWNER, "x", { messageId: "m" })).rejects.toMatchObject({ name: "PortUnavailableError" });
   });
@@ -81,11 +83,21 @@ describe("Paseo runtime", () => {
     const again = await runtime.spawn(request);
     expect(client.created[0]).toEqual({ provider: "claude", cwd: "/work/a1", workspaceId: "ws-a1", model: "opus", initialPrompt: "Fix the tests", labels: { "omb.command": "cmd-1" }, idempotencyKey: "cmd-1" });
     expect(again.agentId).toBe(first.agentId);
-    expect(first).toMatchObject({ runtime: "paseo", hostId: "local", harness: "claude", cwd: "/work/a1", boundBy: "claim" });
+    expect(first).toMatchObject({ runtime: "paseo", hostId: "srv-test", harness: "claude", cwd: "/work/a1", boundBy: "claim" });
     const bare = await runtime.spawn({ ...request, requestId: "cmd-2", workspaceId: null, model: null });
     expect(client.created[2]).not.toHaveProperty("workspaceId");
     expect(client.created[2]).not.toHaveProperty("model");
     expect(bare.agentId).not.toBe(first.agentId);
+  });
+
+  it("fails a spawn and a label with a fixed message, never the daemon's own text", async () => {
+    const { client, runtime } = await setup();
+    const leak = new Error("ws://10.0.0.5:6767 refused password=hunter2");
+    client.createAgent = async () => { throw leak; };
+    client.updateAgent = async () => { throw leak; };
+    const request = { requestId: "cmd-9", cwd: "/work/a1", workspaceId: null, harness: "claude", model: null, brief: "go", labels: {} };
+    await expect(runtime.spawn(request)).rejects.toThrow(/^the Paseo daemon did not start the agent$/);
+    await expect(runtime.label(OWNER, "k", "v")).rejects.toThrow(/^the Paseo daemon did not set the label$/);
   });
 
   it("puts a label on the owner's agent", async () => {

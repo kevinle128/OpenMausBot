@@ -307,6 +307,11 @@ export function createBotPatchRoutes(deps: BotPatchRouteDeps): RouteHandler {
         if (typeof body.xResearch !== "boolean") return json(res, 400, { error: "xResearch must be true or false" });
         patch.xResearch = body.xResearch;
       }
+      // Lets the bot start agents that run commands on the person's Paseo hosts: an admin decision, off until set.
+      if (body.paseoTools !== undefined) {
+        if (typeof body.paseoTools !== "boolean") return json(res, 400, { error: "paseoTools must be true or false" });
+        patch.paseoTools = body.paseoTools || undefined;
+      }
       // Lets the bot write the Team Cloud's shared folder from every chat, members' private ones too: an admin decision.
       if (body.teamFilesEdit !== undefined) {
         if (typeof body.teamFilesEdit !== "boolean") return json(res, 400, { error: "teamFilesEdit must be true or false" });

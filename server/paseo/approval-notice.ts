@@ -2,7 +2,8 @@ import { SECRETS_APPROVAL_NOTICE_PREFIX, type PaseoConnection } from "./connecti
 import { agentTitle, createLiveAgents, type LiveAgent, type LiveAgents } from "./live-agents.ts";
 import { ORIGIN_TTL_MS } from "./auto-approval.ts";
 
-export type NoticeResult = "sent" | "queued" | "none";
+/** `failed`: the daemon did not take the message, so the agent was not told and a later approval may try again. */
+export type NoticeResult = "sent" | "queued" | "failed" | "none";
 
 export interface ApprovedSecret {
   ref: string;
@@ -51,6 +52,8 @@ export function createApprovalNotifier(deps: { connection: Port; agents?: LiveAg
   const ownAgents = deps.agents === undefined;
   const queued = new Map<string, { agentId: string; text: string; until: number }>();
   const sentKeys = new Map<string, number>();
+  /** Keys whose send has started and not settled: a second approval meanwhile does not send twice. */
+  const sending = new Set<string>();
 
   const onUpdate = (agent: LiveAgent) => {
     if (agent.status === "idle") void flush(agent.id);
@@ -66,18 +69,28 @@ export function createApprovalNotifier(deps: { connection: Port; agents?: LiveAg
     for (const [key, until] of sentKeys) if (until <= now()) sentKeys.delete(key);
   }
 
-  async function deliver(key: string, agentId: string, text: string): Promise<void> {
+  /** True only after the daemon took the message; the repeat guard is kept only then, so a failed send can be tried again. */
+  async function deliver(key: string, agentId: string, text: string): Promise<boolean> {
     queued.delete(key);
     try {
       await deps.connection.sendMessage(agentId, text);
+      sentKeys.set(key, now() + ORIGIN_TTL_MS);
+      return true;
     } catch (error) {
       deps.log(`paseo approval notice: could not tell agent ${agentId} (${error instanceof Error ? error.message : String(error)})`);
+      return false;
+    } finally {
+      sending.delete(key);
     }
   }
 
   async function flush(agentId: string): Promise<void> {
     expire();
-    for (const [key, one] of queued) if (one.agentId === agentId && agents.get(agentId)?.status === "idle") await deliver(key, agentId, one.text);
+    for (const [key, one] of queued) {
+      if (one.agentId !== agentId || agents.get(agentId)?.status !== "idle") continue;
+      sending.add(key);
+      await deliver(key, agentId, one.text);
+    }
   }
 
   return {
@@ -89,11 +102,10 @@ export function createApprovalNotifier(deps: { connection: Port; agents?: LiveAg
       const { agentId } = agent;
       const text = approvalNoticeText(approved);
       const key = `omb|${agentId}|${approved.ref}|${approved.program ?? ""}`;
-      if (sentKeys.has(key) || queued.has(key)) return { result: "none", agent };
-      sentKeys.set(key, now() + ORIGIN_TTL_MS);
+      if (sentKeys.has(key) || queued.has(key) || sending.has(key)) return { result: "none", agent };
       if (agents.get(agentId)?.status === "idle") {
-        await deliver(key, agentId, text);
-        return { result: "sent", agent };
+        sending.add(key);
+        return { result: (await deliver(key, agentId, text)) ? "sent" : "failed", agent };
       }
       queued.set(key, { agentId, text, until: now() + ORIGIN_TTL_MS });
       return { result: "queued", agent };

@@ -1,6 +1,6 @@
 import { resolveForRepo } from "./config.ts";
 import type { CommandContext, CommandHandlers, CommandHandler, OrchestratorPorts } from "./handlers.ts";
-import { NotInstalledError, PortUnavailableError } from "./ports.ts";
+import { NotInstalledError, PortUnavailableError, SpawnSkippedError } from "./ports.ts";
 import type { ProcessManager } from "./process-manager.ts";
 import type { OrchestratorStore } from "./store.ts";
 import { subjectConfig } from "./subject-step.ts";
@@ -61,6 +61,9 @@ export function configOfCommand(config: OrchestratorConfig, record: PrRecord | n
   return record ? resolveForRepo(config, record.provider, record.repo) : subjectConfig(config);
 }
 
+const COULD_NOT_RUN = "the command could not run";
+const errorName = (error: unknown): string => (error instanceof Error ? error.name : typeof error);
+
 export function createCommandBus(deps: CommandBusDeps): CommandBus {
   const { store, pm } = deps;
   const running = new Set<Promise<void>>();
@@ -71,14 +74,20 @@ export function createCommandBus(deps: CommandBusDeps): CommandBus {
       return await handler(command, {
         record, config: configOfCommand(config, record), now, ports: deps.ports,
         bindOwner: owner => {
-          if (record) pm.bindOwner(owner, { provider: record.provider, repo: record.repo, number: record.number, url: record.url });
+          if (!record) return owner;
+          pm.bindOwner(owner, { provider: record.provider, repo: record.repo, number: record.number, url: record.url });
+          return store.getPr(record.key)?.owner ?? owner;
         },
+        currentOwner: () => (record ? store.getPr(record.key)?.owner ?? null : null),
         installed: deps.installed ?? ALL_INSTALLED, subjectLabel: subjectLabelOf(store, command, record), mergeSha: mergeShaOf(store, command), wait: WAIT_SECONDS, log: deps.log,
       });
     } catch (error) {
       if (error instanceof NotInstalledError) return { outcome: "skipped", reason: "not installed" };
+      if (error instanceof SpawnSkippedError) return { outcome: "skipped", reason: error.message };
       if (error instanceof PortUnavailableError) return { outcome: "waiting", reason: error.message, retryAfterSeconds: WAIT_SECONDS.portSeconds };
-      return { outcome: "failed", reason: error instanceof Error ? error.message : String(error), retryable: true };
+      // The text of an unknown error can carry what a daemon or forge put in it; the stored result, which the PR details API returns, keeps a fixed reason.
+      deps.log(`pr-orchestrator: ${command.type} ${command.id} threw ${errorName(error)}`);
+      return { outcome: "failed", reason: COULD_NOT_RUN, retryable: true };
     }
   }
 
@@ -124,9 +133,8 @@ export function createCommandBus(deps: CommandBusDeps): CommandBus {
       for (const command of due) {
         store.markCommandRunning(command.id, deps.now());
         const task: Promise<void> = execute(command).catch(error => {
-          const reason = error instanceof Error ? error.message : String(error);
-          deps.log(`pr-orchestrator: ${command.type} ${command.id} failed to run: ${reason}`);
-          settleRunning(command, { outcome: "failed", reason, retryable: false });
+          deps.log(`pr-orchestrator: ${command.type} ${command.id} failed to run: ${errorName(error)}`);
+          settleRunning(command, { outcome: "failed", reason: COULD_NOT_RUN, retryable: false });
         }).finally(() => {
           running.delete(task);
           deps.onSettled?.();

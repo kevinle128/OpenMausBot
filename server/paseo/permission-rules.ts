@@ -1,6 +1,5 @@
 import type { PaseoPathInspection, PaseoPermissionRequest } from "./connection.ts";
-import { gitConfigRunsNoProgram } from "./git-config-check.ts";
-import { READ_ONLY_RULE, readOnlyCommand } from "./read-only-commands.ts";
+import { READ_ONLY_RULE, namedDir, readOnlyCommand } from "./read-only-commands.ts";
 import { words } from "./shell-words.ts";
 
 export type PermissionVerdict = "allow" | "ask" | "ambiguous";
@@ -15,7 +14,7 @@ export interface PermissionDecision {
 }
 
 /** What a request wants to do, as far as the rules can read it. */
-export type PermissionTarget = { kind: "command"; command: string } | { kind: "file"; filePath: string };
+export type PermissionTarget = { kind: "command"; command: string; /** The directory the tool call names for the shell, exactly as given, when it has the field at all. */ cwd?: string } | { kind: "file"; filePath: string };
 
 /** What the rules ask of the machine the agent works on: what a path is, without following a link. It rejects or answers
  * with an `error` when it cannot tell. */
@@ -34,8 +33,9 @@ export interface PermissionContext {
   regularFile?: (cwd: string | undefined, filePath: string) => boolean | Promise<boolean>;
   /** Set by `classifyPermission` while it works; not for callers. */
   hazard?: { hit: boolean };
-  /** Replaced by tests. Whether no git setting in this directory makes a read run another program. */
-  gitConfigSafe?: (dir: string | undefined) => boolean;
+  /** Whether no git setting in this directory, on the agent's machine, makes a read run another program. Without it, or when it
+   * cannot tell, no git step is allowed. */
+  gitConfigSafe?: (dir: string | undefined) => boolean | Promise<boolean>;
 }
 
 /** The hook of AgentKit puts this before a path it let the person approve once. */
@@ -129,7 +129,7 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
   const detail = request.detail;
   if (detail?.type === "shell") {
     const command = text(detail.command);
-    return command ? { kind: "command", command } : null;
+    return command ? { kind: "command", command, ...(typeof detail.cwd === "string" ? { cwd: detail.cwd } : {}) } : null;
   }
   if (detail?.type === "read") {
     const filePath = text(detail.filePath);
@@ -138,7 +138,7 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
   if (detail && detail.type !== "unknown" && detail.type !== "plain_text") return null;
   const input = request.input as Record<string, unknown> | undefined;
   const command = SHELL_TOOLS.has(request.name.toLowerCase()) ? text(input?.command) : undefined;
-  if (command) return { kind: "command", command };
+  if (command) return { kind: "command", command, ...(typeof input?.cwd === "string" ? { cwd: input.cwd } : {}) };
   if (/^read$/i.test(request.name)) {
     const filePath = text(input?.file_path) ?? text(input?.filePath) ?? text(input?.path);
     if (filePath) return { kind: "file", filePath };
@@ -216,7 +216,7 @@ async function classifyCommand(command: string, context: PermissionContext): Pro
   if (strict.verdict !== "ask") return strict;
   const readOnly = await readOnlyCommand(command, {
     cwd: context.cwd,
-    gitConfigSafe: context.gitConfigSafe ?? gitConfigRunsNoProgram,
+    gitConfigSafe: context.gitConfigSafe ?? (() => false),
     // The shell opens the name in the directory a leading `cd` moved to; an unknown directory cannot be checked.
     // The name is joined as text, so no `..` in it is folded away before the check.
     approvedExists: (dir, argument) => {
@@ -265,6 +265,8 @@ export async function classifyPermission(
       : { verdict: "ask", rule: "other-file", hazard: true };
   }
   const hazard = { hit: false };
-  const decision = await classifyCommand(target.command, { ...context, hazard });
+  // The shell runs where the call says, else where the agent works: every check below is about that directory.
+  const cwd = target.cwd !== undefined ? namedDir(target.cwd) : context.cwd;
+  const decision = await classifyCommand(target.command, { ...context, hazard, cwd });
   return decision.verdict === "ask" && hazard.hit ? { ...decision, hazard: true } : decision;
 }

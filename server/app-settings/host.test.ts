@@ -507,6 +507,21 @@ describe("every other setting applies at once with Undo, Full access or not", ()
     expect(fx.botPatches).toEqual([{ botId: "kiwi", body: { memoryEnabled: false, computer: "local" } }, { botId: "kiwi", body: { memoryEnabled: true, computer: null } }]);
   });
 
+  it("never lets a bot switch its own Paseo tools on, leaves the value off and posts no card, and lets it switch them off", async () => {
+    const fx = fixture();
+    const refused = await fx.set("bots.settings", JSON.stringify({ botId: "kiwi", paseoTools: true }));
+    expect(refused.status).toBe(409);
+    expect(String(refused.body.error)).toContain("can't switch them on");
+    expect((await fx.set("bots.settings", JSON.stringify({ botId: "kiwi", paseoTools: true, memoryEnabled: false }))).status).toBe(409);
+    expect(fx.botPatches).toEqual([]);
+    expect(fx.cards()).toEqual([]);
+    expect((fx.bots.find((bot) => bot.id === "kiwi") as { paseoTools?: boolean }).paseoTools).toBeUndefined();
+    (fx.bots.find((bot) => bot.id === "kiwi") as { paseoTools?: boolean }).paseoTools = true;
+    expect((await fx.set("bots.settings", JSON.stringify({ botId: "kiwi", paseoTools: false }))).status).toBe(200);
+    expect(fx.botPatches).toEqual([{ botId: "kiwi", body: { paseoTools: false } }]);
+    expect(fx.cards()[0]!.card.subtitle).toBe("Kiwi: Paseo tools off");
+  });
+
   it("never keeps a bot on this computer from a routine or other automation, the owner's own included", async () => {
     const fx = fixture({ automated: true });
     const refused = await fx.set("bots.settings", JSON.stringify({ botId: "kiwi", computer: "local" }));

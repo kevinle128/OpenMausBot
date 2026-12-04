@@ -2,6 +2,10 @@ import type { RoutineManager } from "../routines.ts";
 import type { Store } from "../store.ts";
 import { formatAutoApproval, type AutoApprovalLine } from "./auto-approval.ts";
 import { ensurePaseoBot } from "./gatekeeper.ts";
+import { createDaemonClient } from "./hosts/client.ts";
+import { PaseoHosts } from "./hosts/service.ts";
+import { createPaseoHostRoutes } from "../routes/paseo-hosts.ts";
+import { createPaseoToolRoutes } from "./tool-routes.ts";
 import { startPaseoBridge, type PaseoBridge, type PaseoBridgeWiring } from "./bridge.ts";
 import { readScreenLocked } from "./screen-lock.ts";
 
@@ -12,13 +16,13 @@ export type PaseoHost = Pick<PaseoBridgeWiring, "approvals" | "decider" | "notif
   /** Writes one line of what was allowed without asking into the Inbox as an already read line. */
   autoApproved(line: AutoApprovalLine): void;
   enqueueWebhook(input: Parameters<RoutineManager["enqueueWebhook"]>[0]): unknown;
-  /** Lends the bridge's live agents and notifier to the `omb secrets` routes. */
+  /** Lends the agents every host lists, and each host's notifier, to the `omb secrets` routes. */
   secrets?: PaseoBridgeWiring["secrets"];
 };
 
-/** The one call the server makes for Paseo: permissions, secret requests and Dispatcher wake-ups. Null when the bridge is off. */
-export function startPaseo(host: PaseoHost, env: NodeJS.ProcessEnv = process.env): PaseoBridge | null {
-  return startPaseoBridge(env, {
+/** The one call the server makes for Paseo: permissions, secret requests and Dispatcher wake-ups on every host. */
+export function startPaseo(host: PaseoHost, hosts: Pick<PaseoHosts, "list" | "connection" | "on" | "off">): PaseoBridge {
+  return startPaseoBridge(hosts, {
     store: host.store,
     approvals: host.approvals,
     decider: host.decider,
@@ -39,4 +43,17 @@ export function startPaseo(host: PaseoHost, env: NodeJS.ProcessEnv = process.env
       },
     },
   });
+}
+
+/** What the server takes to run every Paseo host: where the host list lives, and whether a bot may use the Paseo tools. */
+export type PaseoHostsWiring = PaseoHost & { dataDir: string; toolsOn(botId: string): boolean };
+
+/** Starts the hosts, their HTTP routes, the bot tool routes and the bridge, in that order; `stop` closes the bridge, then the hosts. */
+export function startPaseoHosts(wiring: PaseoHostsWiring) {
+  const hosts = new PaseoHosts({ dataDir: wiring.dataDir, createClient: createDaemonClient, log: (message) => console.log(message) });
+  hosts.start();
+  const routes = createPaseoHostRoutes({ hosts });
+  const tools = createPaseoToolRoutes({ hosts, enabled: wiring.toolsOn });
+  const bridge = startPaseo(wiring, hosts);
+  return { hosts, routes, tools, stop: async (): Promise<void> => { try { await bridge.stop(); } finally { await hosts.stop(); } } };
 }

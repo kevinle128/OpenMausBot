@@ -355,6 +355,55 @@ describe("Research (treg) card", () => {
   });
 });
 
+describe("Paseo tools card", () => {
+  type Node = ReactElement<{ children?: ReactNode; [key: string]: unknown }>;
+  const nodes = (value: ReactNode): Node[] => {
+    if (!isValidElement(value)) return [];
+    const node = value as Node;
+    return [node, ...Children.toArray(node.props.children).flatMap(nodes)];
+  };
+  const SWITCH = 'aria-label="Let this bot use Paseo tools"';
+  const capture = (bot: Bot, derived = makeDerived()) => {
+    let tree!: ReturnType<typeof AccessSection>;
+    function Capture() { tree = AccessSection({ bot, derived }); return tree; }
+    renderToStaticMarkup(createElement(StoreProvider, null, createElement(Capture)));
+    const card = nodes(tree).find((node) => (node.type as { name?: string }).name === "PaseoToolsCard")!;
+    return { derived, card: nodes(card.type === "div" ? card : (card.type as (props: unknown) => ReactNode)(card.props) as ReactNode) };
+  };
+
+  it("is off for a bot that has never had the switch, right after the Research card, with the Tools card naming it", () => {
+    fixture.config = { toolGroups: ["pages"] } as Partial<ConfigStatus>;
+    const html = render(makeBot());
+    expect(html).toContain('data-testid="access-paseo-tools"');
+    expect(html).toContain("Paseo tools");
+    expect(html).toContain("Let this bot start agents that run commands on your Paseo hosts.");
+    expect(html).toMatch(new RegExp(`${SWITCH}[^>]*aria-checked="false"`));
+    expect(html).not.toMatch(new RegExp(`${SWITCH}[^>]* disabled=""`));
+    expect(html.indexOf('data-testid="access-x-research"')).toBeGreaterThan(-1);
+    expect(html.indexOf('data-testid="access-paseo-tools"')).toBeGreaterThan(html.indexOf('data-testid="access-x-research"'));
+    expect(html).toContain("Memory, Browser, Connected apps, Research and Paseo tools have their own switches.");
+  });
+
+  it("shows the switch on for a bot that has it, and a click sends the opposite as one patch", () => {
+    expect(render(makeBot({ paseoTools: true }))).toMatch(new RegExp(`${SWITCH}[^>]*aria-checked="true"`));
+    for (const [bot, sent] of [[makeBot(), true], [makeBot({ paseoTools: true }), false]] as const) {
+      const { card, derived } = capture(bot);
+      const toggle = card.find((node) => node.props["aria-label"] === "Let this bot use Paseo tools")!;
+      (toggle.props.onClick as () => void)();
+      expect(derived.patch).toHaveBeenCalledTimes(1);
+      expect(derived.patch).toHaveBeenCalledWith({ paseoTools: sent });
+    }
+  });
+
+  it("is not offered while a new bot or the New bot defaults are being drafted", async () => {
+    const { BotEditorContext } = await import("./BotEditorContext");
+    const { api } = await import("@/state/store");
+    const html = renderToStaticMarkup(createElement(StoreProvider, null,
+      createElement(BotEditorContext.Provider, { value: { request: api, draft: true } }, createElement(AccessSection, { bot: makeBot(), derived: makeDerived() }))));
+    expect(html).not.toContain("access-paseo-tools");
+  });
+});
+
 describe("a VPS bot's own server", () => {
   it("is offered on a saved VPS bot beside the default, and never while a new bot or the New bot defaults are drafted", async () => {
     fixture.config = { vps: { configured: true, sshAlias: "production-vps" } } as Partial<ConfigStatus>;
