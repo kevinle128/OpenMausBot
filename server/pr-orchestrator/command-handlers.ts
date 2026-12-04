@@ -80,8 +80,9 @@ async function runInstruction(command: CommandRecord, payload: PayloadOf<"RunIns
   if (payload.to === "owner") return tellOwner(command, ctx, text);
   const { record } = ctx;
   const known = record?.owner?.runtime === ctx.ports.runtime.runtime ? record.owner : null;
-  if (known?.hostId === "local") {
+  if (known?.runtime === "paseo" && known.hostId === "local") {
     await ctx.ports.runtime.spawn({ requestId: command.id, hostId: known.hostId, cwd: "", workspaceId: null, harness: "", model: null, brief: text, labels: {} });
+    return { outcome: "succeeded" };
   }
   const alive = known !== null && await ctx.ports.runtime.isAlive(known);
   const place = known

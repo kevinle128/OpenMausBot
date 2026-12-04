@@ -72,9 +72,18 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
   };
   const onAdded = guarded(startHost);
   const onRemoved = guarded(stopHost);
+  const onStopped = (): void => {
+    for (const id of [...running.keys(), ...awaiting.keys()]) onRemoved(id);
+  };
+  const onStarted = (): void => {
+    onStopped();
+    for (const host of hosts.list()) onAdded(host.id);
+  };
   for (const host of hosts.list()) onAdded(host.id);
   hosts.on("hostAdded", onAdded);
   hosts.on("hostRemoved", onRemoved);
+  hosts.on("started", onStarted);
+  hosts.on("stopped", onStopped);
 
   /** The host that serves this owner; null for an owner of the old "local" kind. A host that is not running now is waited for. */
   const hostOf = (owner: Owner): HostRuntime | null => {
@@ -155,6 +164,8 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
     stop() {
       hosts.off("hostAdded", onAdded);
       hosts.off("hostRemoved", onRemoved);
+      hosts.off("started", onStarted);
+      hosts.off("stopped", onStopped);
       for (const id of [...running.keys(), ...awaiting.keys()]) stopHost(id);
       listeners.clear();
     },

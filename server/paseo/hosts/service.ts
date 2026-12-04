@@ -40,7 +40,7 @@ export interface PaseoHostInput { label: string; connection: string; password?: 
 export interface PaseoHostPatch { label?: string; connection?: string; password?: string; enabled?: boolean }
 
 /** The saved Paseo hosts and one live connection for each enabled one. */
-export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemoved: [id: string] }> {
+export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemoved: [id: string]; started: []; stopped: [] }> {
   private readonly hostsPath: string;
   private readonly secretsPath: string;
   private records: PaseoHostRecord[] = [];
@@ -49,7 +49,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
   private readonly chains = new Map<string, Promise<unknown>>();
   /** Hosts whose live connection reached a daemon another enabled host holds: they stay stopped until edited or enabled again. */
   private readonly duplicates = new Set<string>();
-  private closed = false;
+  private closed = true;
   /** Aborts of the test connections that are running, so a stop does not wait for them. */
   private readonly aborts = new Set<() => void>();
   /** Every client close that has started and not settled; stop() waits for them all. */
@@ -62,6 +62,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     this.deps = deps;
     this.hostsPath = join(deps.dataDir, "paseo-hosts.json");
     this.secretsPath = join(deps.dataDir, "paseo-host-secrets.json");
+    this.records = readHosts(this.hostsPath, (reason) => this.log(reason));
   }
 
   start(): void {
@@ -69,11 +70,13 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     this.duplicates.clear();
     this.records = readHosts(this.hostsPath, (reason) => this.log(reason));
     for (const record of this.records) if (record.enabled) this.open(record).start();
+    this.emit("started");
   }
 
   async stop(): Promise<void> {
     this.closed = true;
     this.duplicates.clear();
+    this.emit("stopped");
     for (const abort of this.aborts) abort();
     await Promise.all([...[...this.connections.values()].map((connection) => this.track(connection.stop())), ...this.closing]);
     this.connections.clear();

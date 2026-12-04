@@ -58,9 +58,12 @@ export interface PaseoToolDeps {
   hosts: Pick<PaseoHosts, "list" | "connection">;
   /** Whether the bot's Paseo tools switch is on. */
   enabled(botId: string): boolean;
+  /** Whether the thread is a direct chat owned by this bot; room threads are refused. */
+  directChat?: (botId: string, threadId: string) => boolean;
 }
 
 const OFF = "Paseo tools are off for this bot. A person turns them on in the bot's Access settings.";
+const DIRECT_ONLY = "Paseo tools are only available in a direct bot conversation.";
 
 export function createPaseoToolRoutes(deps: PaseoToolDeps) {
   function target(name: string): { id: string; label: string; connection: PaseoConnection } {
@@ -174,6 +177,7 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
       const action = ctx.path.slice(PREFIX.length);
       if (!Object.hasOwn(schemas, action)) return PASS;
       if (!deps.enabled(ctx.botId)) return void ctx.json(ctx.res, 403, { error: OFF });
+      if (deps.directChat && !deps.directChat(ctx.botId, ctx.threadId)) return void ctx.json(ctx.res, 403, { error: DIRECT_ONLY });
       const body = await ctx.readBody();
       // The switch can be turned off while the body is read; the call acts only if it is still on.
       if (!deps.enabled(ctx.botId)) return void ctx.json(ctx.res, 403, { error: OFF });

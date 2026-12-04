@@ -148,11 +148,15 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
 
 type Step = { kind: "allow"; rule: string } | { kind: "filter" } | { kind: "ask"; rule: string };
 
-const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/])/;
+const ABSOLUTE_PATH = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
+const WINDOWS_DRIVE = /^[A-Za-z]:/;
 
 function resolveInDir(dir: string | undefined, baseCwd: string | undefined, filePath: string): string | null {
-  if (ABSOLUTE_PATH.test(filePath)) return filePath;
+  if (filePath.startsWith("//")) return null;
+  const driveRelative = filePath.startsWith("/") && ((dir !== undefined && WINDOWS_DRIVE.test(dir)) || (baseCwd !== undefined && WINDOWS_DRIVE.test(baseCwd)));
+  if (!driveRelative && ABSOLUTE_PATH.test(filePath)) return filePath;
   if (!dir) return null;
+  if (driveRelative) return WINDOWS_DRIVE.test(dir) ? `${dir.slice(0, 2)}${filePath}` : null;
   return dir === baseCwd ? filePath : `${dir.replace(/[\\/]+$/, "")}/${filePath}`;
 }
 
@@ -279,7 +283,7 @@ export async function classifyPermission(
   }
   const hazard = { hit: false };
   // Keep `context.cwd` as the agent's workspace root for `inspectPath`; track the shell's working directory separately.
-  const shellCwd = target.cwd !== undefined ? namedDir(target.cwd) : context.cwd;
+  const shellCwd = target.cwd !== undefined ? namedDir(target.cwd, context.cwd) : context.cwd;
   const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd);
   return decision.verdict === "ask" && hazard.hit ? { ...decision, hazard: true } : decision;
 }

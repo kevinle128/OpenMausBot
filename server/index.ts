@@ -8778,7 +8778,7 @@ routines = new RoutineManager({
     return task;
   },
   joinConversation: (run) => {
-    if (run.eventSource === "wait") return waitRunChat(run, directChatOf, Boolean(CLOUD_HOME) && run.webhookId !== "paseo-dispatcher");
+    if (run.eventSource === "wait") return waitRunChat(run, directChatOf, Boolean(CLOUD_HOME));
     if (run.sameConversation) return continuedConversation(routines?.listRuns() ?? [], run, (threadId) => Boolean(store.taskByThread(run.botId, threadId)));
     const continues = routines?.listRoutines().some((routine) => routine.id === run.routineId && routine.schedule.type === "limit_reset");
     if (!continues || run.target !== "bot") return null;
@@ -15316,7 +15316,7 @@ function noteTurnsCutByShutdown(): void {
 function runtimeHoldsRoot(threadId: string): boolean {
   return coordinator.active().some((n) => !n.parentId && n.threadId === threadId && !ENDED.has(n.status));
 }
-const paseo = startPaseoHosts({ store, approvals: externalApprovals, decider, notify, autoApproved: (input) => teamMessages.autoApproved(input), secrets: secrets.service, enqueueWebhook: (input) => routines!.enqueueWebhook(input), dataDir: DATA_DIR, toolsOn: (botId) => store.bot(botId)?.paseoTools === true }); ROUTES.push(paseo.routes); prOrchestrator.attach({ paseo: paseo.hosts, inbox: { store, approvals: externalApprovals, notify } });
+const paseo = startPaseoHosts({ store, approvals: externalApprovals, decider, notify, autoApproved: (input) => teamMessages.autoApproved(input), secrets: secrets.service, enqueueWebhook: (input) => routines!.enqueueWebhook(input), dataDir: DATA_DIR, toolsOn: (botId) => store.bot(botId)?.paseoTools === true, directChat: directChatOf }); ROUTES.push(paseo.routes); prOrchestrator.attach({ paseo: paseo.hosts, inbox: { store, approvals: externalApprovals, notify } });
 const gracefulShutdown = createGracefulShutdown({
   cleanup: [
     () => paseo.stop(), () => {

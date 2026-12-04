@@ -503,12 +503,22 @@ describe("classifyPermission: hazard flag", () => {
       // A tool call's cwd with `..` fails closed as a hazard, and a cwd outside agent.cwd never becomes inspectPath's root.
       expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:missing", cwd: `${slashed(dir)}/sub/..` } }, safe)).toMatchObject({ verdict: "ask", hazard: true });
       const seenRoots: string[] = [];
-      const inspectBounded: PermissionContext["inspectPath"] = async (root, filePath) => {
+      const inspectBounded: PermissionContext["inspectPath"] = async (root, _filePath) => {
         seenRoots.push(root);
         return { exists: false, kind: null, error: "outside workspace" };
       };
-      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env", cwd: "/elsewhere" } }, { cwd: dir, inspectPath: inspectBounded })).verdict).toBe("ask");
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env; cat .env", cwd: "/elsewhere" } }, { cwd: dir, inspectPath: inspectBounded })).verdict).toBe("ask");
       expect(seenRoots).toEqual([dir]);
+      // UNC paths (`//host/share`) are not allowed as absolute directories, and Windows drive-relative `/...` paths follow the shell's drive.
+      expect(await classifyPermission(shell("cd //host/share && ls"), { cwd: dir })).toMatchObject({ verdict: "ask", hazard: true });
+      const seenPaths: string[] = [];
+      const recordInspect: PermissionContext["inspectPath"] = async (_root, filePath) => {
+        seenPaths.push(filePath);
+        return { exists: true, kind: "file" };
+      };
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat /.env; cat /.env", cwd: "D:/work" } }, { cwd: "C:/repo", inspectPath: recordInspect })).toEqual({ verdict: "ambiguous", rule: "compound-secret-command" });
+      expect(seenPaths).toEqual(["D:/.env", "D:/.env"]);
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env; cat .env", cwd: "/sub" } }, { cwd: "C:/repo", inspectPath: recordInspect })).verdict).toBe("ask");
       const before = process.env.CDPATH;
       process.env.CDPATH = "/elsewhere";
       try {

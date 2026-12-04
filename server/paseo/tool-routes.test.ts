@@ -285,4 +285,19 @@ describe("the Paseo tool routes", () => {
     await waiting;
     expect((waitReply as Reply | null)?.status).toBe(499);
   });
+
+  it("refuses every Paseo tool on a non-direct (room) thread and touches no host", async () => {
+    const routes = createPaseoToolRoutes({ hosts, enabled: () => true, directChat: () => false });
+    for (const name of PASEO_TOOL_NAMES) {
+      let reply: Reply | null = null;
+      await routes.internal({
+        method: "POST", path: `/api/internal/paseo/${name}`, res: {} as ServerResponse, botId: "bot-d", threadId: "room-1",
+        json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { reply = { status, body: payload }; }) as never,
+        readBody: async () => ({ host: "Office", title: "t", provider: "codex", initialPrompt: "x", workspaceId: "wks_office" }),
+      });
+      expect((reply as Reply | null)?.status, name).toBe(403);
+      expect(String((reply as Reply | null)?.body.error), name).toMatch(/direct bot conversation/);
+    }
+    expect(client(office).created).toEqual([]);
+  });
 });

@@ -757,5 +757,18 @@ describe("PaseoHosts lifecycle and secrets", () => {
       const updated = await service.update(owner.id, { password: "pw" });
       expect(updated.serverId).toBe("srv-one");
     });
+
+    it("loads saved hosts before start() and rejects mutations until start() runs", async () => {
+      daemons.add("laptop:6767", "srv-laptop");
+      save("laptop:6767");
+      const service = hosts();
+      expect(service.list()).toMatchObject([{ id: "h1", label: "Laptop", connection: "laptop:6767" }]);
+      await expect(service.add({ label: "Other", connection: "laptop:6767" })).rejects.toThrow(/stopping/);
+      await expect(service.update("h1", { label: "Renamed" })).rejects.toThrow(/stopping/);
+      await expect(service.remove("h1")).rejects.toThrow(/stopping/);
+      service.start();
+      await settle();
+      expect(service.list()).toMatchObject([{ id: "h1", status: "connected" }]);
+    });
   });
 });
