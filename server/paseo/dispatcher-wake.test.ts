@@ -213,6 +213,22 @@ describe("startDispatcherWake", () => {
     stop();
   });
 
+  it("does not re-register or watch when hostRemoved fires earlier in the same connected turn", () => {
+    const hosts = fakeHosts("h1");
+    hosts.refused.add("h1");
+    const connection = hosts.connections.get("h1")!;
+    const wakes: DispatcherWakeInput[] = [];
+    // Register a listener before startDispatcherWake, mirroring PaseoHosts.open() emitting hostRemoved on duplicate daemon.
+    connection.on("connected", () => { hosts.emit("hostRemoved", "h1"); });
+    const stop = startDispatcherWake({ hosts: hosts as never, store: { botByThread: () => dispatcherBot() } as never, wake: (input) => wakes.push(input), log: () => {} });
+    connection.emit("connected");
+    expect(connection.listenerCount("connected")).toBe(1);
+    connection.emit("agentUpdate", agent("a1", { [DISPATCHER_LABEL]: "thread-9" }));
+    connection.emit("attentionRequired", attention("a1", "finished"));
+    expect(wakes).toEqual([]);
+    stop();
+  });
+
   it("follows hosts that are listened to from the start and ones added later", () => {
     const hosts = fakeHosts("h1", "h2");
     const wakes: DispatcherWakeInput[] = [];

@@ -48,6 +48,10 @@ export interface PaseoToolContext {
   readBody(): Promise<Record<string, unknown>>;
   botId: string;
   threadId: string;
+  /** Rechecks that the owning turn's capability is still active before a side effect. */
+  requireActive?: () => void;
+  /** Aborts when the owning turn stops or the client disconnects. */
+  signal?: AbortSignal;
 }
 
 export interface PaseoToolDeps {
@@ -75,7 +79,7 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
     return { id: view.id, label: view.label, connection };
   }
 
-  async function run(action: Action, input: Record<string, unknown>, threadId: string): Promise<string> {
+  async function run(action: Action, input: Record<string, unknown>, threadId: string, ctx: Pick<PaseoToolContext, "requireActive" | "signal">): Promise<string> {
     if (action === "list_hosts") {
       return JSON.stringify(deps.hosts.list().map((view) => ({ id: view.id, label: view.label, status: view.status })));
     }
@@ -92,6 +96,7 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
       case "create_workspace": {
         const args = input as z.infer<typeof schemas.create_workspace>;
         if (args.isolation === "local" && (args.branchName || args.baseBranch)) throw new PaseoToolError(400, "branchName and baseBranch need isolation worktree.");
+        ctx.requireActive?.();
         const workspace = await connection.createWorkspace({
           ...(args.title ? { title: args.title } : {}),
           idempotencyKey: callKey(threadId, id, action, input),
@@ -103,6 +108,10 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
       }
       case "create_agent": {
         const args = input as z.infer<typeof schemas.create_agent>;
+        const slash = args.provider.indexOf("/");
+        const provider = (slash < 0 ? args.provider : args.provider.slice(0, slash)).trim();
+        const model = slash < 0 ? "" : args.provider.slice(slash + 1).trim();
+        if (!provider || (slash >= 0 && !model)) throw new PaseoToolError(400, "provider must be a name or provider/model.");
         const workspace = await connection.findWorkspace(args.workspaceId);
         if (!workspace) throw new PaseoToolError(404, `The Paseo host "${clean(label, 60)}" has no workspace "${clean(args.workspaceId, 80)}". Call list_workspaces.`);
         const skills = [...new Set(args.skills ?? [])];
@@ -111,9 +120,7 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
           const missing = skills.filter((name) => !status.installed.includes(name));
           if (missing.length) throw new PaseoToolError(400, `Not installed on "${clean(label, 60)}": ${missing.map((name) => clean(name, 60)).join(", ")}. Call list_skills.`);
         }
-        const slash = args.provider.indexOf("/");
-        const provider = slash < 0 ? args.provider : args.provider.slice(0, slash);
-        const model = slash < 0 ? "" : args.provider.slice(slash + 1);
+        ctx.requireActive?.();
         const agent = await connection.createAgent({
           title: args.title,
           provider,
@@ -129,6 +136,7 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
       case "send_agent_prompt": {
         const args = input as z.infer<typeof schemas.send_agent_prompt>;
         await known(connection, label, args.agentId, threadId);
+        ctx.requireActive?.();
         await connection.sendAgentMessageAsUser(args.agentId, args.prompt, { messageId: randomUUID() });
         return `Sent to agent ${args.agentId} on "${label}".`;
       }
@@ -148,7 +156,8 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
       case "wait_for_agent": {
         const args = input as z.infer<typeof schemas.wait_for_agent>;
         await known(connection, label, args.agentId, threadId);
-        const done = await connection.waitForFinish(args.agentId, (args.timeoutSec ?? DEFAULT_WAIT_SEC) * 1_000);
+        ctx.requireActive?.();
+        const done = await connection.waitForFinish(args.agentId, (args.timeoutSec ?? DEFAULT_WAIT_SEC) * 1_000, ctx.signal);
         const head = `Agent ${args.agentId} on "${label}": ${done.status}${done.error ? `. Error: ${clean(redactSecretsInText(done.error), 300)}` : ""}.`;
         return done.lastMessage ? `${head}\n${recordsText(`the last message of agent ${args.agentId}, written by another program`, redactSecretsInText(done.lastMessage), 4_000)}` : head;
       }
@@ -171,9 +180,16 @@ export function createPaseoToolRoutes(deps: PaseoToolDeps) {
       const parsed = schemas[action as Action].safeParse(body);
       if (!parsed.success) return void ctx.json(ctx.res, 400, { error: "Those arguments don't match the tool's fields." });
       try {
-        ctx.json(ctx.res, 200, { text: await run(action as Action, parsed.data as Record<string, unknown>, ctx.threadId) });
+        ctx.json(ctx.res, 200, { text: await run(action as Action, parsed.data as Record<string, unknown>, ctx.threadId, ctx) });
       } catch (error) {
         if (error instanceof PaseoToolError) return void ctx.json(ctx.res, error.status, { error: error.message });
+        if (error instanceof Error && typeof (error as { status?: unknown }).status === "number") {
+          return void ctx.json(ctx.res, (error as { status: number }).status, { error: error.message });
+        }
+        if (ctx.signal?.aborted) {
+          if (!ctx.res.writableEnded) ctx.json(ctx.res, 499, { error: "cancelled" });
+          return;
+        }
         const reason = clean(redactSecretsInText(error instanceof Error ? error.message : String(error)), 300);
         ctx.json(ctx.res, 502, { error: `The Paseo host did not do that: ${reason}` });
       }

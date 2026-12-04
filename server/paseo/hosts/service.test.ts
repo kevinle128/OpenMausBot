@@ -719,5 +719,43 @@ describe("PaseoHosts lifecycle and secrets", () => {
       await settle();
       expect(service.list()[0]).toMatchObject({ status: "connecting", lastError: "unreachable" });
     });
+
+    it("clears stale permanent error on re-enable and updates serverId on password change", async () => {
+      const daemon = daemons.add("laptop:6767", "srv-laptop");
+      daemon.requiredPassword = "right";
+      save("laptop:6767", "wrong");
+      const service = hosts();
+      service.start();
+      await settle();
+      expect(service.list()[0]).toMatchObject({ status: "error", lastError: "incorrect_password" });
+      await service.update("h1", { enabled: false });
+      daemon.connectError = new Error("ECONNREFUSED");
+      const reenabled = await service.update("h1", { enabled: true });
+      expect(reenabled.status).toBe("connecting");
+      expect(reenabled.lastError).toBeNull();
+      daemon.connectError = null;
+      daemon.serverId = "srv-reinstalled";
+      daemon.requiredPassword = "newpw";
+      await service.update("h1", { enabled: false });
+      const rotated = await service.update("h1", { password: "newpw" });
+      expect(rotated.serverId).toBe("srv-reinstalled");
+    });
+
+    it("does not persist a held serverId onto a rejected duplicate host", async () => {
+      const first = daemons.add("first:6767", "srv-one");
+      const second = daemons.add("second:6767", "srv-two");
+      const service = hosts();
+      service.start();
+      const owner = await service.add({ label: "Owner", connection: "first:6767" });
+      const dup = await service.add({ label: "Other", connection: "second:6767" });
+      await settle();
+      second.serverId = "srv-one";
+      second.open[0]!.lose();
+      await settle(60);
+      expect(service.list().find((h) => h.id === dup.id)).toMatchObject({ status: "error", lastError: "duplicate_daemon", serverId: null });
+      first.requiredPassword = "pw";
+      const updated = await service.update(owner.id, { password: "pw" });
+      expect(updated.serverId).toBe("srv-one");
+    });
   });
 });

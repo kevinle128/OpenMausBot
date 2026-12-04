@@ -229,6 +229,19 @@ describe("command handlers", () => {
     expect(withFolder.runtime.spawned).toEqual([]);
   });
 
+  it("keeps a dead owner's folder, harness and hostId when spawning a replacement, and ignores foreign runtimes", async () => {
+    const s = setup({ agents: { newAgent: { cwd: "/work/default" } } });
+    s.runtime.alive = false;
+    const deadOwned = { ...h.record(), owner: FAKE_OWNER };
+    expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx({}, deadOwned))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned[0]).toMatchObject({ hostId: FAKE_OWNER.hostId, cwd: "/work/owner", workspaceId: null, harness: "claude", model: "opus" });
+
+    const foreignOwned = { ...h.record(), owner: { ...FAKE_OWNER, runtime: "other" } };
+    expect(await run("RunInstruction", command(instruct("new-agent", { harness: "codex" })), s.ctx({}, foreignOwned))).toEqual({ outcome: "succeeded" });
+    expect(s.runtime.spawned[1]).toMatchObject({ cwd: "/work/default", workspaceId: null, harness: "codex" });
+    expect(s.runtime.spawned[1]).not.toHaveProperty("hostId");
+  });
+
   it("tells the owner for an instruction to the owner", async () => {
     const s = setup();
     const owned = { ...h.record(), owner: FAKE_OWNER };

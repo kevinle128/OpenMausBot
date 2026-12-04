@@ -370,7 +370,7 @@ describe("classifyPermission: read-only commands", () => {
       mkdirSync(join(dir, "sub"));
       symlinkSync(join(dir, "outside", "nested"), join(dir, "sub", "APPROVED:up"));
       const real: PermissionContext = { cwd: dir, inspectPath: inspectOnThisDisk, gitConfigSafe: () => true };
-      expect(await classifyPermission(shell("cd sub && cat APPROVED:up/../secret"), real)).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission(shell(`cd ${slashed(join(dir, "sub"))} && cat APPROVED:up/../secret`), real)).toMatchObject({ verdict: "ask", hazard: true });
       expect(await classifyPermission(shell("cat APPROVED:up/../secret"), real)).toMatchObject({ verdict: "ask", hazard: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -427,8 +427,8 @@ describe("classifyPermission: read-only command bypasses", () => {
 
   it("allows git only when no setting makes a read run a program, checked in the directory the line works in", async () => {
     // An absolute directory carries the current drive on Windows, so the test names the directories through resolve.
-    const safe = resolve("/safe");
-    const risky = resolve("/risky");
+    const safe = slashed(resolve("/safe"));
+    const risky = slashed(resolve("/risky"));
     const seen: Array<string | undefined> = [];
     const gitConfigSafe = (dir: string | undefined) => {
       seen.push(dir);
@@ -436,11 +436,12 @@ describe("classifyPermission: read-only command bypasses", () => {
     };
     expect(await allowed("git status", { cwd: safe, gitConfigSafe })).toBe(true);
     expect(await allowed("git status", { cwd: risky, gitConfigSafe })).toBe(false);
-    expect(await allowed(`cd ${slashed(safe)} && git status`, { cwd: risky, gitConfigSafe })).toBe(true);
-    expect(await allowed(`cd ${slashed(risky)} && git status`, { cwd: safe, gitConfigSafe })).toBe(false);
+    expect(await allowed(`cd ${safe} && git status`, { cwd: risky, gitConfigSafe })).toBe(true);
+    expect(await allowed(`cd ${risky} && git status`, { cwd: safe, gitConfigSafe })).toBe(false);
     expect(await allowed("cd ~ && git status", { cwd: safe, gitConfigSafe })).toBe(false);
     expect(await allowed("ls | wc -l", { cwd: risky, gitConfigSafe })).toBe(true);
     expect(seen).toEqual([safe, risky, safe, risky, undefined]);
+    expect(await allowed("cd C:/safe && git status", { cwd: "C:/risky", gitConfigSafe: (dir) => dir === "C:/safe" })).toBe(true);
   });
 
   it("a step that is not read-only never becomes one", async () => {
@@ -497,8 +498,17 @@ describe("classifyPermission: hazard flag", () => {
       mkdirSync(join(dir, "sub"));
       writeFileSync(join(dir, "sub", "APPROVED:y"), "y");
       expect((await classifyPermission(shell("cat APPROVED:y"), safe))).not.toHaveProperty("hazard");
-      expect((await classifyPermission(shell("cd sub && cat APPROVED:y"), safe))).toMatchObject({ verdict: "ask", hazard: true });
+      expect((await classifyPermission(shell(`cd ${slashed(join(dir, "sub"))} && cat APPROVED:y`), safe))).toMatchObject({ verdict: "ask", hazard: true });
       expect((await classifyPermission(shell("cd ~ && cat APPROVED:y"), safe))).toMatchObject({ verdict: "ask", hazard: true });
+      // A tool call's cwd with `..` fails closed as a hazard, and a cwd outside agent.cwd never becomes inspectPath's root.
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:missing", cwd: `${slashed(dir)}/sub/..` } }, safe)).toMatchObject({ verdict: "ask", hazard: true });
+      const seenRoots: string[] = [];
+      const inspectBounded: PermissionContext["inspectPath"] = async (root, filePath) => {
+        seenRoots.push(root);
+        return { exists: false, kind: null, error: "outside workspace" };
+      };
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env", cwd: "/elsewhere" } }, { cwd: dir, inspectPath: inspectBounded })).verdict).toBe("ask");
+      expect(seenRoots).toEqual([dir]);
       const before = process.env.CDPATH;
       process.env.CDPATH = "/elsewhere";
       try {

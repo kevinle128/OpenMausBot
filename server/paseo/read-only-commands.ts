@@ -15,9 +15,14 @@ export interface ReadOnlyHooks {
 
 export const READ_ONLY_RULE = "read-only-command";
 
-/** The directory a `cd` or a call's own cwd names, kept exactly as written: only an absolute one is known, since another
- * machine's links make the folded form of a path (`a/../b`) differ from where its shell lands. */
-export const namedDir = (target: string): string | undefined => (target.startsWith("/") ? target : undefined);
+/** An absolute POSIX or Windows drive-letter path, with no `.` or `..` segment. */
+const ABSOLUTE_DIR = /^(?:\/|[A-Za-z]:[\\/])/;
+const HAS_DOT_SEGMENT = /(?:^|[\\/])\.{1,2}(?:$|[\\/])/;
+
+/** The directory a `cd` or a call's own cwd names, kept exactly as written: only an absolute one without `.` or `..`
+ * segments is known, since another machine's links make the folded form of a path (`a/../b`) differ from where its shell lands. */
+export const namedDir = (target: string): string | undefined =>
+  ABSOLUTE_DIR.test(target) && !HAS_DOT_SEGMENT.test(target) ? target : undefined;
 const APPROVED = "APPROVED:";
 
 /** What the shell would substitute, redirect or run in the background. Quotes do not make these safe, so they are refused
@@ -144,7 +149,7 @@ export async function readOnlyCommand(command: string, hooks: ReadOnlyHooks): Pr
     first = 1;
     const target = leading[1]!.text;
     // The agent's shell may be on another machine, with its own CDPATH, so where a relative `cd` lands cannot be known.
-    if (!target.startsWith("/") && !target.startsWith("~")) {
+    if (!ABSOLUTE_DIR.test(target) && !target.startsWith("~")) {
       hooks.hazard();
       return false;
     }

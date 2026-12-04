@@ -8,9 +8,10 @@ export const PASEO_TOOL_NAMES: ReadonlySet<string> = new Set([
 export const PASEO_ROUTE_PREFIX = "/api/internal/paseo/";
 
 export async function callPaseoTool(name: string, args: Json, context: ToolCallContext): Promise<ToolCallResult> {
+  const cleaned = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null));
   const { ok, body } = await context.client.apiResponse(`${PASEO_ROUTE_PREFIX}${name}`, {
     method: "POST",
-    body: JSON.stringify({ fromBotId: context.botId, fromThreadId: context.threadId, ...args }),
+    body: JSON.stringify({ ...cleaned, fromBotId: context.botId, fromThreadId: context.threadId }),
   });
   return ok ? { text: String(body.text ?? "") } : { text: String(body.error ?? "That did not work. Try again shortly."), isError: true };
 }
@@ -72,7 +73,7 @@ export const PASEO_TOOL_DEFINITIONS = [
   },
   {
     name: "wait_for_agent",
-    description: "Wait inside this turn until an agent's turn ends, at most timeoutSec (up to 300). Only for a short wait; for a long one end your turn and you are woken.",
+    description: "Wait inside this turn until an agent's turn ends, at most timeoutSec (up to 300). Only a Dispatcher bot is woken after ending its turn; any other bot checks later with get_agent_status.",
     inputSchema: object({ host, agentId, timeoutSec: { type: "integer", minimum: 1, maximum: 300, description: "Default 60." } }, ["host", "agentId"]),
   },
   {

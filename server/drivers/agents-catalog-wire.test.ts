@@ -296,6 +296,8 @@ describe("agents proxy tools/list golden", () => {
       expect(JSON.stringify(tool), tool.name).not.toMatch(/respond_to_permission|behavior|requestId/);
       expect(tool.inputSchema.required.includes("host"), tool.name).toBe(tool.name !== "list_hosts");
     }
+    const roomWithPaseo = availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "bot-golden", OMB_PASEO_TOOLS: "1", OMB_ROOM: "1" })).map((tool) => tool.name);
+    for (const tool of PASEO_TOOLS) expect(roomWithPaseo, `room: ${tool}`).not.toContain(tool);
   });
 
   it("mounts generate_image and edit_image only when an image provider is set up, and adds nothing else", () => {

@@ -17,10 +17,17 @@ export function readHosts(path: string, skipped: (reason: string) => void = () =
     skipped("paseo-hosts.json is not a list");
     return [];
   }
+  const seen = new Set<string>();
   const records: PaseoHostRecord[] = [];
   for (const item of raw) {
     try {
-      records.push(parsePaseoHostRecord(item));
+      const record = parsePaseoHostRecord(item);
+      if (seen.has(record.id)) {
+        skipped("a host record in paseo-hosts.json has a duplicate id and was ignored");
+        continue;
+      }
+      seen.add(record.id);
+      records.push(record);
     } catch {
       skipped("a host record in paseo-hosts.json is invalid and was ignored");
     }

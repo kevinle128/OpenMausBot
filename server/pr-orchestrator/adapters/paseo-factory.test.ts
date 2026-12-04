@@ -198,4 +198,19 @@ describe("Paseo runtime on every host", () => {
     expect(clientOf(b).created).toEqual([]);
     expect(logs.filter(line => line.includes("local"))).toHaveLength(1);
   });
+
+  it("waits in resolver when no host is enabled or an enabled host is in error state", async () => {
+    const { resolvers } = build();
+    await expect(resolvers[0]!.resolve(PR)).rejects.toBeInstanceOf(PortUnavailableError);
+    a.requiredPassword = "pw";
+    await hosts.add({ label: "A", connection: "a:6767", password: "pw" });
+    await settle();
+    await hosts.stop();
+    a.requiredPassword = "changed";
+    hosts = new PaseoHosts({ dataDir: dir, createClient: daemons.createClient, restartBackoffMs: { base: 1, max: 2 } });
+    hosts.start();
+    await settle();
+    const { resolvers: erroredResolvers } = build();
+    await expect(erroredResolvers[0]!.resolve(PR)).rejects.toBeInstanceOf(PortUnavailableError);
+  });
 });

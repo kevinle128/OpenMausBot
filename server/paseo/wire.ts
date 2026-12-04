@@ -48,12 +48,25 @@ export function startPaseo(host: PaseoHost, hosts: Pick<PaseoHosts, "list" | "co
 /** What the server takes to run every Paseo host: where the host list lives, and whether a bot may use the Paseo tools. */
 export type PaseoHostsWiring = PaseoHost & { dataDir: string; toolsOn(botId: string): boolean };
 
-/** Starts the hosts, their HTTP routes, the bot tool routes and the bridge, in that order; `stop` closes the bridge, then the hosts. */
+/** Wires the hosts, their HTTP routes, the bot tool routes and the bridge. Live connections and listeners start on `start()` and stop on `stop()`. */
 export function startPaseoHosts(wiring: PaseoHostsWiring) {
   const hosts = new PaseoHosts({ dataDir: wiring.dataDir, createClient: createDaemonClient, log: (message) => console.log(message) });
-  hosts.start();
   const routes = createPaseoHostRoutes({ hosts });
   const tools = createPaseoToolRoutes({ hosts, enabled: wiring.toolsOn });
-  const bridge = startPaseo(wiring, hosts);
-  return { hosts, routes, tools, stop: async (): Promise<void> => { try { await bridge.stop(); } finally { await hosts.stop(); } } };
+  let bridge: PaseoBridge | null = null;
+  const start = (): void => {
+    if (bridge) return;
+    hosts.start();
+    bridge = startPaseo(wiring, hosts);
+  };
+  const stop = async (): Promise<void> => {
+    const running = bridge;
+    bridge = null;
+    try {
+      await running?.stop();
+    } finally {
+      await hosts.stop();
+    }
+  };
+  return { hosts, routes, tools, start, stop };
 }

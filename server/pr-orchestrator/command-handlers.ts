@@ -79,13 +79,18 @@ async function runInstruction(command: CommandRecord, payload: PayloadOf<"RunIns
   const text = renderMessage(payload.prompt, payload.vars, payload.untrusted);
   if (payload.to === "owner") return tellOwner(command, ctx, text);
   const { record } = ctx;
-  const known = record?.owner ?? null;
-  const owner = known !== null && await ctx.ports.runtime.isAlive(known) ? known : null;
-  const place = owner?.cwd ? { cwd: owner.cwd, workspaceId: owner.workspaceId } : { cwd: ctx.config.agents.newAgent.cwd, workspaceId: null };
+  const known = record?.owner?.runtime === ctx.ports.runtime.runtime ? record.owner : null;
+  if (known?.hostId === "local") {
+    await ctx.ports.runtime.spawn({ requestId: command.id, hostId: known.hostId, cwd: "", workspaceId: null, harness: "", model: null, brief: text, labels: {} });
+  }
+  const alive = known !== null && await ctx.ports.runtime.isAlive(known);
+  const place = known
+    ? { cwd: known.cwd ?? null, workspaceId: alive ? known.workspaceId : null }
+    : { cwd: ctx.config.agents.newAgent.cwd, workspaceId: null };
   if (place.cwd === null) return skipped("no place to run a new agent");
-  const harness = payload.harness ?? ctx.config.agents.newAgent.harness ?? owner?.harness ?? null;
+  const harness = payload.harness ?? ctx.config.agents.newAgent.harness ?? known?.harness ?? null;
   if (harness === null) return skipped("no harness for a new agent");
-  const model = payload.model ?? ctx.config.agents.newAgent.model ?? owner?.model ?? null;
+  const model = payload.model ?? ctx.config.agents.newAgent.model ?? known?.model ?? null;
   await ctx.ports.runtime.spawn({
     requestId: command.id, ...(known ? { hostId: known.hostId } : {}), cwd: place.cwd, workspaceId: place.workspaceId, harness, model, brief: text,
     labels: { "omb.command": command.id, ...(record ? { "omb.pr": `${record.repo}#${record.number}` } : {}) },
