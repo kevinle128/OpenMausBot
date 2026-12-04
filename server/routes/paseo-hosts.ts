@@ -1,6 +1,6 @@
 // Admin-only list of the Paseo daemons OMB connects to. No response carries a daemon password; a password is only ever sent in.
 import { ZodError } from "zod";
-import { DuplicateDaemonError, HostRefusedError, HostsStoppingError, NoSuchHostError, type PaseoHosts } from "../paseo/hosts/service.ts";
+import { DuplicateDaemonError, HostRefusedError, NoSuchHostError, type PaseoHosts } from "../paseo/hosts/service.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface PaseoHostRoutesDeps {
@@ -46,7 +46,6 @@ export function createPaseoHostRoutes(deps: PaseoHostRoutesDeps): RouteHandler {
       if (error instanceof NoSuchHostError) return json(res, 404, { error: error.message });
       if (error instanceof DuplicateDaemonError) return json(res, 409, { error: error.message });
       if (error instanceof HostRefusedError) return json(res, 400, { error: `The daemon refused the connection: ${error.message}` });
-      if (error instanceof HostsStoppingError) return json(res, 503, { error: error.message });
       if (error instanceof ZodError) return json(res, 400, { error: "Send a label up to 256 characters and a connection such as host:port or ssh://user@host?daemonPort=6767, without a password in it" });
       throw error;
     }

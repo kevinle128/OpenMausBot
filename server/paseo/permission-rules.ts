@@ -101,7 +101,7 @@ async function inspect(context: PermissionContext, filePath: string): Promise<Pa
 /** True when anything (a file, a link, a pipe) is named exactly like this path, or when that cannot be told. A `..` step cannot
  * be told: the check folds it away by name, while the shell first follows a link named by the step before it. */
 async function literalExists(context: PermissionContext, filePath: string): Promise<boolean> {
-  if (filePath.split(/[\\/]/).includes("..") || context.cwd?.split(/[\\/]/).includes("..")) return true;
+  if (filePath.split(/[\\/]/).includes("..")) return true;
   const found = await inspect(context, filePath);
   return found === null || found.exists;
 }
@@ -148,16 +148,11 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
 
 type Step = { kind: "allow"; rule: string } | { kind: "filter" } | { kind: "ask"; rule: string };
 
-const ABSOLUTE_PATH = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
-const WINDOWS_DRIVE = /^[A-Za-z]:/;
-
-function resolveInDir(dir: string | undefined, baseCwd: string | undefined, filePath: string): string | null {
-  if (filePath.startsWith("//") || (WINDOWS_DRIVE.test(filePath) && !ABSOLUTE_PATH.test(filePath))) return null;
-  const driveRelative = filePath.startsWith("/") && ((dir !== undefined && WINDOWS_DRIVE.test(dir)) || (baseCwd !== undefined && WINDOWS_DRIVE.test(baseCwd)));
-  if (!driveRelative && ABSOLUTE_PATH.test(filePath)) return filePath;
-  if (!dir) return null;
-  if (driveRelative) return WINDOWS_DRIVE.test(dir) ? `${dir.slice(0, 2)}${filePath}` : null;
-  return dir === baseCwd ? filePath : `${dir.replace(/[\\/]+$/, "")}/${filePath}`;
+/** Joins a relative operand against the shell's working directory when it differs from the agent's workspace root; null when the shell directory is unknown. */
+function pathInShell(filePath: string, shellCwd: string | undefined, baseCwd: string | undefined): string | null {
+  if (shellCwd === baseCwd || filePath.startsWith("/")) return filePath;
+  if (!shellCwd) return null;
+  return `${shellCwd.replace(/\/+$/, "")}/${filePath}`;
 }
 
 async function readsOnlyEnvFiles(tool: string, args: string[], context: PermissionContext, shellCwd: string | undefined): Promise<boolean> {
@@ -176,18 +171,17 @@ async function readsOnlyEnvFiles(tool: string, args: string[], context: Permissi
   for (const file of files) {
     // The shell opens the literal argument, so a file or link really named like that must not slip through the prefix.
     if (file.startsWith(APPROVED_PREFIX)) {
-      const literal = resolveInDir(shellCwd, context.cwd, file);
+      const literal = pathInShell(file, shellCwd, context.cwd);
       if (literal === null || (await literalExists(context, literal))) {
         if (context.hazard) context.hazard.hit = true;
         return false;
       }
-      const stripped = resolveInDir(shellCwd, context.cwd, file.slice(APPROVED_PREFIX.length));
-      if (stripped === null || !(await isRegularFile(context, stripped))) return false;
+      const target = pathInShell(file.slice(APPROVED_PREFIX.length), shellCwd, context.cwd);
+      if (target === null || !(await isRegularFile(context, target))) return false;
     } else {
-      const resolved = resolveInDir(shellCwd, context.cwd, file);
-      if (!isEnvFilePath(file) || resolved === null || !(await isEnvFile(context, resolved))) {
-        return false;
-      }
+      if (!isEnvFilePath(file)) return false;
+      const target = pathInShell(file, shellCwd, context.cwd);
+      if (target === null || !(await isEnvFile(context, target))) return false;
     }
   }
   return true;
@@ -228,18 +222,17 @@ async function classifyStep(tokens: string[], context: PermissionContext, shellC
  * read or a pipe filter after a pipe. Anything else is `ask`: the gatekeeper then lets Jev Guard judge it, except an
  * `ask` with `hazard` set, which only the person may allow.
  */
-async function classifyCommand(command: string, context: PermissionContext, shellCwd: string | undefined, baseCwd: string | undefined): Promise<PermissionDecision> {
+async function classifyCommand(command: string, context: PermissionContext, shellCwd: string | undefined): Promise<PermissionDecision> {
   const strict = await classifyStrictCommand(command, context, shellCwd);
   if (strict.verdict !== "ask") return strict;
   const readOnly = await readOnlyCommand(command, {
     cwd: shellCwd,
-    baseCwd,
     gitConfigSafe: context.gitConfigSafe ?? (() => false),
     // The shell opens the name in the directory a leading `cd` moved to; an unknown directory cannot be checked.
     // The name is joined as text, so no `..` in it is folded away before the check.
     approvedExists: (dir, argument) => {
       if (!dir) return true;
-      return literalExists(context, dir === context.cwd ? argument : `${dir.replace(/[\\/]+$/, "")}/${argument}`);
+      return literalExists(context, dir === context.cwd ? argument : `${dir.replace(/\/+$/, "")}/${argument}`);
     },
     hazard: () => {
       if (context.hazard) context.hazard.hit = true;
@@ -283,9 +276,8 @@ export async function classifyPermission(
       : { verdict: "ask", rule: "other-file", hazard: true };
   }
   const hazard = { hit: false };
-  // Keep `context.cwd` as the agent's workspace root for `inspectPath`; track the shell's working directory separately.
-  const shellCwd = target.cwd !== undefined ? namedDir(target.cwd, context.cwd) : context.cwd;
-  const baseCwd = target.cwd !== undefined && WINDOWS_DRIVE.test(target.cwd) ? target.cwd : context.cwd;
-  const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd, baseCwd);
+  // Keep context.cwd pinned to the agent's workspace confinement root for inspectPath; track the shell's working directory separately.
+  const shellCwd = target.cwd !== undefined ? namedDir(target.cwd) : context.cwd;
+  const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd);
   return decision.verdict === "ask" && hazard.hit ? { ...decision, hazard: true } : decision;
 }

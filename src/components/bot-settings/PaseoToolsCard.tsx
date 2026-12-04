@@ -14,7 +14,7 @@ export function PaseoToolsCard({ bot, patch }: { bot: Bot; patch: (patch: { pase
           <div className="text-[15px] font-medium text-ink">{t("botAccess.paseoTools.title")}</div>
           <div className="mt-0.5 text-[13px] text-ink-secondary">{t("botAccess.paseoTools.description")}</div>
         </div>
-        <Switch checked={on} disabled={!admin} aria-label={t("botAccess.paseoTools.switch")} onClick={() => patch({ paseoTools: !on })} className="disabled:cursor-not-allowed" />
+        <Switch checked={on} disabled={admin === false} aria-label={t("botAccess.paseoTools.switch")} onClick={() => patch({ paseoTools: !on })} className="disabled:cursor-not-allowed" />
       </div>
     </div>
   );

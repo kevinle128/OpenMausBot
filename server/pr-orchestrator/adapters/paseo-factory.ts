@@ -45,7 +45,10 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
     const connection = view ? hosts.connection(id) : null;
     if (!connection) return;
     if (view!.status === "error") {
-      if (view!.lastError === DUPLICATE_DAEMON) return;
+      if (view!.lastError === DUPLICATE_DAEMON) {
+        stopAwaiting(id);
+        return;
+      }
       if (awaiting.get(id)?.connection === connection) return;
       stopAwaiting(id);
       const entry = { connection, active: true, stop: () => { entry.active = false; connection.off("connected", onConnected); } };
@@ -72,18 +75,9 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
   };
   const onAdded = guarded(startHost);
   const onRemoved = guarded(stopHost);
-  const onStopped = (): void => {
-    for (const id of [...running.keys(), ...awaiting.keys()]) onRemoved(id);
-  };
-  const onStarted = (): void => {
-    onStopped();
-    for (const host of hosts.list()) onAdded(host.id);
-  };
   for (const host of hosts.list()) onAdded(host.id);
   hosts.on("hostAdded", onAdded);
   hosts.on("hostRemoved", onRemoved);
-  hosts.on("started", onStarted);
-  hosts.on("stopped", onStopped);
 
   /** The host that serves this owner; null for an owner of the old "local" kind. A host that is not running now is waited for. */
   const hostOf = (owner: Owner): HostRuntime | null => {
@@ -113,7 +107,7 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
           unavailable = error;
         }
       }
-      // A host that cannot answer may hold the PR's agent: wait instead of calling the PR ownerless.
+      // A host that cannot answer or is still connecting may hold the PR's agent: wait instead of calling the PR ownerless.
       if (unavailable) throw unavailable;
       if (awaiting.size > 0) throw new PortUnavailableError("a Paseo host is not connected");
       return "next";
@@ -164,8 +158,6 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
     stop() {
       hosts.off("hostAdded", onAdded);
       hosts.off("hostRemoved", onRemoved);
-      hosts.off("started", onStarted);
-      hosts.off("stopped", onStopped);
       for (const id of [...running.keys(), ...awaiting.keys()]) stopHost(id);
       listeners.clear();
     },

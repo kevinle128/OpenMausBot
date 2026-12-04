@@ -73,7 +73,7 @@ export const PASEO_TOOL_DEFINITIONS = [
   },
   {
     name: "wait_for_agent",
-    description: "Wait inside this turn until an agent's turn ends, at most timeoutSec (up to 300). Only a Dispatcher bot is woken after ending its turn; any other bot checks later with get_agent_status.",
+    description: "Wait inside this turn until an agent's turn ends, at most timeoutSec (up to 300). Only for a short wait; for a long one, a Dispatcher bot can end its turn and be woken, while any other bot checks later with get_agent_status.",
     inputSchema: object({ host, agentId, timeoutSec: { type: "integer", minimum: 1, maximum: 300, description: "Default 60." } }, ["host", "agentId"]),
   },
   {
