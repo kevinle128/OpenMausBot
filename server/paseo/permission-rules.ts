@@ -152,7 +152,7 @@ const ABSOLUTE_PATH = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
 const WINDOWS_DRIVE = /^[A-Za-z]:/;
 
 function resolveInDir(dir: string | undefined, baseCwd: string | undefined, filePath: string): string | null {
-  if (filePath.startsWith("//")) return null;
+  if (filePath.startsWith("//") || (WINDOWS_DRIVE.test(filePath) && !ABSOLUTE_PATH.test(filePath))) return null;
   const driveRelative = filePath.startsWith("/") && ((dir !== undefined && WINDOWS_DRIVE.test(dir)) || (baseCwd !== undefined && WINDOWS_DRIVE.test(baseCwd)));
   if (!driveRelative && ABSOLUTE_PATH.test(filePath)) return filePath;
   if (!dir) return null;
@@ -228,11 +228,12 @@ async function classifyStep(tokens: string[], context: PermissionContext, shellC
  * read or a pipe filter after a pipe. Anything else is `ask`: the gatekeeper then lets Jev Guard judge it, except an
  * `ask` with `hazard` set, which only the person may allow.
  */
-async function classifyCommand(command: string, context: PermissionContext, shellCwd: string | undefined): Promise<PermissionDecision> {
+async function classifyCommand(command: string, context: PermissionContext, shellCwd: string | undefined, baseCwd: string | undefined): Promise<PermissionDecision> {
   const strict = await classifyStrictCommand(command, context, shellCwd);
   if (strict.verdict !== "ask") return strict;
   const readOnly = await readOnlyCommand(command, {
     cwd: shellCwd,
+    baseCwd,
     gitConfigSafe: context.gitConfigSafe ?? (() => false),
     // The shell opens the name in the directory a leading `cd` moved to; an unknown directory cannot be checked.
     // The name is joined as text, so no `..` in it is folded away before the check.
@@ -284,6 +285,7 @@ export async function classifyPermission(
   const hazard = { hit: false };
   // Keep `context.cwd` as the agent's workspace root for `inspectPath`; track the shell's working directory separately.
   const shellCwd = target.cwd !== undefined ? namedDir(target.cwd, context.cwd) : context.cwd;
-  const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd);
+  const baseCwd = target.cwd !== undefined && WINDOWS_DRIVE.test(target.cwd) ? target.cwd : context.cwd;
+  const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd, baseCwd);
   return decision.verdict === "ask" && hazard.hit ? { ...decision, hazard: true } : decision;
 }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createPaseoHostRoutes } from "./paseo-hosts.ts";
 import { PASS } from "./table.ts";
 import { ZodError } from "zod";
-import { DuplicateDaemonError, HostRefusedError, NoSuchHostError, type PaseoHostView } from "../paseo/hosts/service.ts";
+import { DuplicateDaemonError, HostRefusedError, HostsStoppingError, NoSuchHostError, type PaseoHostView } from "../paseo/hosts/service.ts";
 
 const view: PaseoHostView = { id: "h1", label: "Laptop", connection: "laptop:6767", enabled: true, serverId: "srv", passwordSaved: true, status: "connected", lastError: null };
 
@@ -118,5 +118,15 @@ describe("paseo host routes", () => {
     expect((await call("DELETE", "/api/paseo/hosts/h1")).status).toBe(200);
     hosts.remove.mockRejectedValueOnce(new NoSuchHostError("zzz"));
     expect((await call("DELETE", "/api/paseo/hosts/zzz")).status).toBe(404);
+  });
+
+  it("answers 503 when host mutations arrive while PaseoHosts is stopped", async () => {
+    const { call, hosts } = setup();
+    hosts.add.mockRejectedValueOnce(new HostsStoppingError());
+    expect(await call("POST", "/api/paseo/hosts", { label: "Laptop", connection: "laptop:6767" })).toMatchObject({ status: 503, body: { error: "Paseo hosts are stopping" } });
+    hosts.update.mockRejectedValueOnce(new HostsStoppingError());
+    expect(await call("PUT", "/api/paseo/hosts/h1", { label: "Renamed" })).toMatchObject({ status: 503, body: { error: "Paseo hosts are stopping" } });
+    hosts.remove.mockRejectedValueOnce(new HostsStoppingError());
+    expect(await call("DELETE", "/api/paseo/hosts/h1")).toMatchObject({ status: 503, body: { error: "Paseo hosts are stopping" } });
   });
 });

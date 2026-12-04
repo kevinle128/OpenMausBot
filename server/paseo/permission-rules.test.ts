@@ -519,6 +519,24 @@ describe("classifyPermission: hazard flag", () => {
       expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat /.env; cat /.env", cwd: "D:/work" } }, { cwd: "C:/repo", inspectPath: recordInspect })).toEqual({ verdict: "ambiguous", rule: "compound-secret-command" });
       expect(seenPaths).toEqual(["D:/.env", "D:/.env"]);
       expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat .env; cat .env", cwd: "/sub" } }, { cwd: "C:/repo", inspectPath: recordInspect })).verdict).toBe("ask");
+      // Drive-relative `cd /...` on Windows still fails closed as a hazard even when `target.cwd` is rejected to undefined.
+      const seenGitDirs: Array<string | undefined> = [];
+      const recordGit: PermissionContext["gitConfigSafe"] = (gitDir) => { seenGitDirs.push(gitDir); return true; };
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /other && ls", cwd: "/sub" } }, { cwd: "C:/repo" })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /other && ls", cwd: "sub" } }, { cwd: "C:/repo" })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /safe && git status", cwd: "D:/work/.." } }, { cwd: "C:/repo", gitConfigSafe: recordGit })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cd /safe && git status", cwd: "D:/work/.." } }, { gitConfigSafe: recordGit })).toMatchObject({ verdict: "ask", hazard: true });
+      expect(seenGitDirs).toEqual([]);
+      // Non-slash Windows drive-relative paths (`D:sub/.env`, `APPROVED:C:secret`) are never joined or forwarded to inspectPath.
+      seenPaths.length = 0;
+      const inspectDriveRelative: PermissionContext["inspectPath"] = async (_root, filePath) => {
+        seenPaths.push(filePath);
+        return { exists: !filePath.includes("APPROVED:"), kind: filePath.includes("APPROVED:") ? null : "file" };
+      };
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat D:sub/.env; cat D:sub/.env" } }, { cwd: "C:/repo", inspectPath: inspectDriveRelative })).verdict).toBe("ask");
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat D:sub/.env; cat D:sub/.env", cwd: "D:/other" } }, { cwd: "C:/repo", inspectPath: inspectDriveRelative })).verdict).toBe("ask");
+      expect((await classifyPermission({ kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:C:secret; cat APPROVED:C:secret", cwd: "D:/other" } }, { cwd: "C:/repo", inspectPath: inspectDriveRelative })).verdict).toBe("ask");
+      expect(seenPaths).toEqual(["D:/other/APPROVED:C:secret"]);
       const before = process.env.CDPATH;
       process.env.CDPATH = "/elsewhere";
       try {
