@@ -4,8 +4,6 @@ import { shellWords, type ShellWord } from "./shell-words.ts";
 export interface ReadOnlyHooks {
   /** The agent's working directory; a leading `cd` moves it for the rest of the line. */
   cwd: string | undefined;
-  /** Fallback path used only to tell whether `/...` is a Windows drive-relative path when `cwd` is unknown. */
-  baseCwd?: string | undefined;
   /** True when no git setting visible from this directory makes a read run another program. */
   gitConfigSafe(dir: string | undefined): boolean | Promise<boolean>;
   /** True when a file or link is really named like this argument, which has the `APPROVED:` prefix, in `dir` (the directory a
@@ -17,18 +15,9 @@ export interface ReadOnlyHooks {
 
 export const READ_ONLY_RULE = "read-only-command";
 
-/** An absolute POSIX or Windows drive-letter path, excluding UNC (`//host/share`) paths. */
-const ABSOLUTE_DIR = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
-const WINDOWS_DRIVE = /^[A-Za-z]:/;
-const HAS_DOT_SEGMENT = /(?:^|[\\/])\.{1,2}(?:$|[\\/])/;
-
-const isAbsoluteDir = (target: string, base?: string): boolean =>
-  ABSOLUTE_DIR.test(target) && !(target.startsWith("/") && base !== undefined && WINDOWS_DRIVE.test(base));
-
-/** The directory a `cd` or a call's own cwd names, kept exactly as written: only an absolute one without `.` or `..`
- * segments is known, since another machine's links make the folded form of a path (`a/../b`) differ from where its shell lands. */
-export const namedDir = (target: string, base?: string): string | undefined =>
-  isAbsoluteDir(target, base) && !HAS_DOT_SEGMENT.test(target) ? target : undefined;
+/** The directory a `cd` or a call's own cwd names, kept exactly as written: only an absolute one is known, since another
+ * machine's links make the folded form of a path (`a/../b`) differ from where its shell lands. */
+export const namedDir = (target: string): string | undefined => (target.startsWith("/") ? target : undefined);
 const APPROVED = "APPROVED:";
 
 /** What the shell would substitute, redirect or run in the background. Quotes do not make these safe, so they are refused
@@ -154,14 +143,13 @@ export async function readOnlyCommand(command: string, hooks: ReadOnlyHooks): Pr
   if (segments.length > 1 && leading?.length === 2 && leading[0]!.text === "cd" && !leading[1]!.glob && !leading[1]!.brace && !leading[1]!.text.startsWith("-")) {
     first = 1;
     const target = leading[1]!.text;
-    const base = hooks.cwd ?? hooks.baseCwd;
     // The agent's shell may be on another machine, with its own CDPATH, so where a relative `cd` lands cannot be known.
-    if (!isAbsoluteDir(target, base) && !target.startsWith("~")) {
+    if (!target.startsWith("/") && !target.startsWith("~")) {
       hooks.hazard();
       return false;
     }
     // A `~` leaves the directory unknown, which git steps refuse.
-    dir = namedDir(target, base);
+    dir = namedDir(target);
   }
   for (const segment of segments.slice(first)) {
     if (!(await pipelineIsReadOnly(segment, hooks, dir))) return false;

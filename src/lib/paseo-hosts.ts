@@ -38,20 +38,16 @@ export const removePaseoHost = (id: string) => send(`/api/paseo/hosts/${encodeUR
 export function usePaseoHosts(refreshKey = 0) {
   const [hosts, setHosts] = useState<PaseoHost[] | null>(null);
   const generation = useRef(0);
-  const applied = useRef(0);
 
   /** `background`: the timed reload, which a Cloud home does not count as someone using it and which waits while the page is hidden (src/state/api.ts). */
   const reload = useCallback(async (signal?: AbortSignal) => {
     const started = ++generation.current;
     try {
       const loaded = await api<{ hosts?: PaseoHost[] }>("/api/paseo/hosts", ...(signal ? [{ background: true, signal }] as const : []));
-      // An aborted read can still return an empty body; a failed or aborted poll never discards an earlier in-flight read.
-      if (started > applied.current && !signal?.aborted) {
-        applied.current = started;
-        setHosts(loaded.hosts ?? []);
-      }
+      // An aborted read can still return an empty body; it never changes the list.
+      if (generation.current === started && !signal?.aborted) setHosts(loaded.hosts ?? []);
     } catch {
-      if (started > applied.current && !signal?.aborted) setHosts((current) => current);
+      if (generation.current === started && !signal?.aborted) setHosts((current) => current);
     }
   }, []);
   const refresh = useCallback(() => reload(), [reload]);

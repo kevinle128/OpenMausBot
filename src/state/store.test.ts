@@ -220,14 +220,6 @@ describe("independent bot threads", () => {
     expect(switched.bots[0]?.liveVoice).toBeUndefined();
   });
 
-  it("a direct thread snapshot without paseoTools clears a stale paseoTools flag", () => {
-    const enabled = reducer(start(), { type: "botPatched", bot: { ...bot, paseoTools: true } });
-    expect(enabled.bots[0]?.paseoTools).toBe(true);
-    const switched = reducer(enabled, { type: "taskSwitched", bot: { ...bot, threadId: "second", messages: [] } });
-    expect(switched.bots[0]).toMatchObject({ threadId: "second" });
-    expect(switched.bots[0]?.paseoTools).toBeUndefined();
-  });
-
   it("keeps background bot frames from switching the visible transcript or clearing unread", () => {
     const patched = reducer(start(), { type: "botPatched", bot: { ...bot, threadId: "second", messages: [], activeLeafId: "other" } });
     expect(patched.bots[0]?.threadId).toBe("first");

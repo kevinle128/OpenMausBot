@@ -284,23 +284,9 @@ export class PaseoConnection extends EventEmitter<PaseoConnectionEvents> {
     return (await this.up("fetchAgent").fetchAgent!(agentId))?.agent ?? null;
   }
 
-  /** Waits for the agent's turn to end, at most `timeoutMs`. Rejects with an abort error if `signal` aborts. */
-  async waitForFinish(agentId: string, timeoutMs: number, signal?: AbortSignal): Promise<PaseoFinish> {
-    const client = this.up("waitForFinish");
-    if (!signal) return client.waitForFinish!(agentId, timeoutMs);
-    if (signal.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
-    let onAbort: (() => void) | undefined;
-    try {
-      return await Promise.race([
-        client.waitForFinish!(agentId, timeoutMs),
-        new Promise<never>((_, reject) => {
-          onAbort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
-          signal.addEventListener("abort", onAbort, { once: true });
-        }),
-      ]);
-    } finally {
-      if (onAbort) signal.removeEventListener("abort", onAbort);
-    }
+  /** Waits for the agent's turn to end, at most `timeoutMs`. */
+  async waitForFinish(agentId: string, timeoutMs: number): Promise<PaseoFinish> {
+    return this.up("waitForFinish").waitForFinish!(agentId, timeoutMs);
   }
 
   /** The names of the skills the daemon's host manages, and which of them are installed there. */

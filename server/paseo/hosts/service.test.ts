@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeDaemons } from "../testing/fake-daemons.ts";
-import { DuplicateDaemonError, HostRefusedError, HostsStoppingError, PaseoHosts } from "./service.ts";
+import { DuplicateDaemonError, HostRefusedError, PaseoHosts } from "./service.ts";
 
 const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -718,94 +718,6 @@ describe("PaseoHosts lifecycle and secrets", () => {
       service.start();
       await settle();
       expect(service.list()[0]).toMatchObject({ status: "connecting", lastError: "unreachable" });
-    });
-
-    it("clears stale permanent error on re-enable and updates serverId on password change", async () => {
-      const daemon = daemons.add("laptop:6767", "srv-laptop");
-      daemon.requiredPassword = "right";
-      save("laptop:6767", "wrong");
-      const service = hosts();
-      service.start();
-      await settle();
-      expect(service.list()[0]).toMatchObject({ status: "error", lastError: "incorrect_password" });
-      await service.update("h1", { enabled: false });
-      daemon.connectError = new Error("ECONNREFUSED");
-      const reenabled = await service.update("h1", { enabled: true });
-      expect(reenabled.status).toBe("connecting");
-      expect(reenabled.lastError).toBeNull();
-      daemon.connectError = null;
-      daemon.serverId = "srv-reinstalled";
-      daemon.requiredPassword = "newpw";
-      await service.update("h1", { enabled: false });
-      const rotated = await service.update("h1", { password: "newpw" });
-      expect(rotated.serverId).toBe("srv-reinstalled");
-    });
-
-    it("does not persist a held serverId onto a rejected duplicate host", async () => {
-      const first = daemons.add("first:6767", "srv-one");
-      const second = daemons.add("second:6767", "srv-two");
-      const service = hosts();
-      service.start();
-      const owner = await service.add({ label: "Owner", connection: "first:6767" });
-      const dup = await service.add({ label: "Other", connection: "second:6767" });
-      await settle();
-      second.serverId = "srv-one";
-      second.open[0]!.lose();
-      await settle(60);
-      expect(service.list().find((h) => h.id === dup.id)).toMatchObject({ status: "error", lastError: "duplicate_daemon", serverId: null });
-      first.requiredPassword = "pw";
-      const updated = await service.update(owner.id, { password: "pw" });
-      expect(updated.serverId).toBe("srv-one");
-    });
-
-    it("loads saved hosts before start() and rejects mutations until start() runs", async () => {
-      daemons.add("laptop:6767", "srv-laptop");
-      save("laptop:6767");
-      const service = hosts();
-      expect(service.list()).toMatchObject([{ id: "h1", label: "Laptop", connection: "laptop:6767" }]);
-      await expect(service.add({ label: "Other", connection: "laptop:6767" })).rejects.toMatchObject({ status: 503, message: /stopping/ });
-      await expect(service.add({ label: "Other", connection: "laptop:6767" })).rejects.toBeInstanceOf(HostsStoppingError);
-      await expect(service.update("h1", { label: "Renamed" })).rejects.toBeInstanceOf(HostsStoppingError);
-      await expect(service.remove("h1")).rejects.toBeInstanceOf(HostsStoppingError);
-      service.start();
-      await settle();
-      expect(service.list()).toMatchObject([{ id: "h1", status: "connected" }]);
-    });
-
-    it("ignores repeated start() and keeps new connections when start() overlaps stop()", async () => {
-      const daemon = daemons.add("laptop:6767", "srv-laptop");
-      save("laptop:6767");
-      const service = hosts();
-      let startedEvents = 0;
-      service.on("started", () => { startedEvents += 1; });
-      service.start();
-      await settle();
-      const firstConnection = service.connection("h1");
-      expect(firstConnection).not.toBeNull();
-      expect(daemon.open).toHaveLength(1);
-      service.start();
-      await settle();
-      expect(startedEvents).toBe(1);
-      expect(service.connection("h1")).toBe(firstConnection);
-      expect(daemon.open).toHaveLength(1);
-
-      // Delay the first client's close so start() runs before stop() settles.
-      let releaseClose!: () => void;
-      const firstClient = daemon.open[0]!;
-      const originalClose = firstClient.close.bind(firstClient);
-      firstClient.close = () => new Promise<void>((resolve) => {
-        releaseClose = () => { void originalClose().then(resolve); };
-      });
-      const stopping = service.stop();
-      service.start();
-      const restarted = service.connection("h1");
-      expect(restarted).not.toBeNull();
-      expect(restarted).not.toBe(firstConnection);
-      releaseClose();
-      await stopping;
-      await settle();
-      expect(service.connection("h1")).toBe(restarted);
-      expect(service.list()).toMatchObject([{ id: "h1", status: "connected" }]);
     });
   });
 });

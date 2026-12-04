@@ -14,7 +14,6 @@ const fixture = vi.hoisted(() => ({
   instances: [] as unknown[],
   capabilities: { host: { homeDir: undefined } as { homeDir: undefined; platform?: string }, localComputer: { available: false, reasonCode: "unsupported" } },
   apps: { phase: "loading", apps: [], connectedSlugs: [] } as import("./useBotApps").BotApps,
-  ownerOrAdmin: true,
 }));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
@@ -34,9 +33,6 @@ vi.mock("@/lib/mcp-servers", async (importOriginal) => ({
 vi.mock("../DesktopCapabilities", () => ({
   useDesktopCapabilities: () => ({ capabilities: fixture.capabilities }),
 }));
-vi.mock("@/lib/use-owner-or-admin", () => ({
-  useOwnerOrAdmin: () => fixture.ownerOrAdmin,
-}));
 
 const { AccessSection } = await import("./AccessSection");
 
@@ -51,7 +47,6 @@ beforeEach(() => {
   fixture.capabilities.host = { homeDir: undefined };
   fixture.capabilities.localComputer = { available: false, reasonCode: "unsupported" };
   fixture.apps = { phase: "loading", apps: [], connectedSlugs: [] };
-  fixture.ownerOrAdmin = true;
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -406,12 +401,6 @@ describe("Paseo tools card", () => {
     const html = renderToStaticMarkup(createElement(StoreProvider, null,
       createElement(BotEditorContext.Provider, { value: { request: api, draft: true } }, createElement(AccessSection, { bot: makeBot(), derived: makeDerived() }))));
     expect(html).not.toContain("access-paseo-tools");
-  });
-
-  it("disables the switch for non-admin sessions", () => {
-    fixture.ownerOrAdmin = false;
-    const html = render(makeBot());
-    expect(html).toMatch(new RegExp(`disabled=""[^>]*${SWITCH}|${SWITCH}[^>]*disabled=""`));
   });
 });
 

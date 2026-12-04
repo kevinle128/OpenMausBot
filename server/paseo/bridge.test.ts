@@ -129,19 +129,4 @@ describe("startPaseoBridge", () => {
     expect(calls).toEqual(["gatekeeper start h1"]);
     await bridge.stop();
   });
-
-  it("returns null from secrets.attach when two hosts list the same agent id", async () => {
-    const hosts = fakeHosts([{ id: "h1", enabled: true }, { id: "h2", enabled: true }]);
-    let find!: (agentId: string) => unknown;
-    const bridge = startPaseoBridge(hosts, {
-      ...(wiring as object),
-      dispatcher: undefined,
-      secrets: { attach: (hooks: { find: (agentId: string) => unknown }) => { find = hooks.find; return () => {}; } },
-    } as never);
-    (hosts.connection("h1") as unknown as EventEmitter).emit("agentUpdate", { id: "dup-agent", title: "A", cwd: "/a", status: "running", provider: "codex", model: null, pendingPermissions: [] });
-    expect(find("dup-agent")).toMatchObject({ hostId: "h1", hostLabel: "Host h1" });
-    (hosts.connection("h2") as unknown as EventEmitter).emit("agentUpdate", { id: "dup-agent", title: "B", cwd: "/b", status: "running", provider: "codex", model: null, pendingPermissions: [] });
-    expect(find("dup-agent")).toBeNull();
-    await bridge.stop();
-  });
 });
