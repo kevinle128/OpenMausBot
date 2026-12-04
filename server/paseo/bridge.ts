@@ -100,11 +100,14 @@ export function startPaseoBridge(hosts: HostPorts, wiring?: PaseoBridgeWiring): 
     if (secrets) {
       stops.push(secrets.attach({
         find: (agentId) => {
+          let match: { hostId: string; hostLabel: string; agent: NonNullable<ReturnType<ReturnType<typeof createLiveAgents>["get"]>>; notifier: ReturnType<typeof createApprovalNotifier> } | null = null;
           for (const [id, one] of running) {
             const agent = one.agents.get(agentId);
-            if (agent) return { hostId: id, hostLabel: labelOf(id)(), agent, notifier: one.notifier };
+            if (!agent) continue;
+            if (match) return null;
+            match = { hostId: id, hostLabel: labelOf(id)(), agent, notifier: one.notifier };
           }
-          return null;
+          return match;
         },
       }));
     }

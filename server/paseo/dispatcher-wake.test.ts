@@ -263,6 +263,18 @@ describe("startDispatcherWake", () => {
     connection.emit("attentionRequired", attention("a1", "finished"));
     expect(wakes).toHaveLength(0);
   });
+
+  it("does not re-register an awaiting listener when hostRemoved fires in the same connected turn", () => {
+    const hosts = fakeHosts("h1");
+    hosts.refused.add("h1");
+    const connection = hosts.connections.get("h1")!;
+    connection.on("connected", () => hosts.emit("hostRemoved", "h1"));
+    const stop = startDispatcherWake({ hosts: hosts as never, store: { botByThread: () => dispatcherBot() } as never, wake: () => {}, log: () => {} });
+    expect(connection.listenerCount("connected")).toBe(2);
+    connection.emit("connected");
+    expect(connection.listenerCount("connected")).toBe(1);
+    stop();
+  });
 });
 
 describe("dispatcherWakeMessage", () => {

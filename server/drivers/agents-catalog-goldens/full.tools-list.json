@@ -1496,7 +1496,7 @@
     },
     {
       "name": "wait_for_agent",
-      "description": "Wait inside this turn until an agent's turn ends, at most timeoutSec (up to 300). Only for a short wait; for a long one end your turn and you are woken.",
+      "description": "Wait inside this turn until an agent's turn ends, at most timeoutSec (up to 300). Only for a short wait; for a long one, a Dispatcher bot can end its turn and be woken, while any other bot checks later with get_agent_status.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

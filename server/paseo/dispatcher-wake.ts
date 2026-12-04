@@ -151,7 +151,7 @@ export function startDispatcherWake(deps: DispatcherWakeDeps): () => void {
 
   const watching = new Map<string, { connection: PaseoConnection; stop(): void }>();
   /** Enabled hosts the daemon refuses at the moment: each is followed when its connection connects. */
-  const awaiting = new Map<string, { connection: PaseoConnection; stop(): void }>();
+  const awaiting = new Map<string, { connection: PaseoConnection; active: boolean; stop(): void }>();
   const stopAwaiting = (hostId: string) => {
     awaiting.get(hostId)?.stop();
     awaiting.delete(hostId);
@@ -169,9 +169,11 @@ export function startDispatcherWake(deps: DispatcherWakeDeps): () => void {
       if (view!.status === "error") {
         if (awaiting.get(hostId)?.connection === connection) return;
         stopAwaiting(hostId);
-        const onConnected = () => follow(hostId);
+        // A callback already queued when the host is removed still runs once; `active` makes it do nothing.
+        const entry = { connection, active: true, stop: () => { entry.active = false; connection.off("connected", onConnected); } };
+        const onConnected = () => { if (entry.active) follow(hostId); };
         connection.on("connected", onConnected);
-        awaiting.set(hostId, { connection, stop: () => connection.off("connected", onConnected) });
+        awaiting.set(hostId, entry);
         return;
       }
       if (watching.get(hostId)?.connection === connection) return;

@@ -15,9 +15,12 @@ export interface ReadOnlyHooks {
 
 export const READ_ONLY_RULE = "read-only-command";
 
-/** The directory a `cd` or a call's own cwd names, kept exactly as written: only an absolute one is known, since another
+/** An absolute path with no empty, `.` or `..` segment: another machine's links make a folded path (`a/../b`) land elsewhere. */
+const PLAIN_ABSOLUTE = /^\/(?!\/)(?!.*\/\/)(?!.*(?:^|\/)\.{1,2}(?:\/|$))/;
+
+/** The directory a `cd` or a call's own cwd names, kept exactly as written: only a plain absolute one is known, since another
  * machine's links make the folded form of a path (`a/../b`) differ from where its shell lands. */
-export const namedDir = (target: string): string | undefined => (target.startsWith("/") ? target : undefined);
+export const namedDir = (target: string): string | undefined => (PLAIN_ABSOLUTE.test(target) ? target : undefined);
 const APPROVED = "APPROVED:";
 
 /** What the shell would substitute, redirect or run in the background. Quotes do not make these safe, so they are refused

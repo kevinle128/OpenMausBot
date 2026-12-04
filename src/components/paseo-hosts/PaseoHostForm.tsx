@@ -80,7 +80,7 @@ export function PaseoHostForm({ host, onSubmit, onCancel }: {
           </div>
         </>
       )}
-      {input("password", password, setPassword, t(editing ? "paseoHosts.editPassword" : "paseoHosts.fieldPassword"), { type: "password" })}
+      {input("password", password, setPassword, t(host?.passwordSaved ? "paseoHosts.editPassword" : "paseoHosts.fieldPassword"), { type: "password" })}
       <p className="text-[12px] leading-4 text-ink-secondary">{t(editing ? "paseoHosts.editHint" : "paseoHosts.addHint")}</p>
       <div className="flex items-center gap-3">
         <button type="button" disabled={!complete || testing} onClick={submit} className={BUTTON}>

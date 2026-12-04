@@ -242,4 +242,37 @@ describe("the Paseo tool routes", () => {
     expect(await call("respond_to_permission", { host: "Office", agentId: "a", requestId: "r", behavior: "allow" })).toBe(PASS);
     expect(await call("list_hosts", {}, { method: "GET" })).toBe(PASS);
   });
+
+  it("reject malformed provider/model strings, non-direct threads, and cancelled turns before mutating", async () => {
+    for (const provider of ["/gpt-5.4", "codex/", " / "]) {
+      const bad = await call("create_agent", { host: "Office", title: "t", provider, initialPrompt: "x", workspaceId: "wks_office" }) as Reply;
+      expect(bad.status, provider).toBe(400);
+    }
+    const trimmed = await ok("create_agent", { host: "Office", title: "t", provider: "codex / gpt-5.4", initialPrompt: "x", workspaceId: "wks_office" });
+    expect(JSON.parse(trimmed)).toMatchObject({ host: "Office" });
+    expect(client(office).created[0]).toMatchObject({ provider: "codex", model: "gpt-5.4" });
+
+    let reply: Reply | null = null;
+    const roomRoutes = createPaseoToolRoutes({ hosts, enabled: () => true, directThread: () => false });
+    await roomRoutes.internal({
+      method: "POST", path: "/api/internal/paseo/list_hosts", res: {} as ServerResponse, botId: "bot-d", threadId: "room-thread",
+      json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { reply = { status, body: payload }; }) as never,
+      readBody: async () => ({}),
+    });
+    expect((reply as Reply | null)?.status).toBe(403);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const cancelRoutes = createPaseoToolRoutes({ hosts, enabled: () => true });
+    let cancelReply: Reply | null = null;
+    await cancelRoutes.internal({
+      method: "POST", path: "/api/internal/paseo/create_agent", res: {} as ServerResponse, botId: "bot-d", threadId: "thread-1",
+      json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { cancelReply = { status, body: payload }; }) as never,
+      readBody: async () => ({ host: "Office", title: "t", provider: "codex", initialPrompt: "x", workspaceId: "wks_office" }),
+      requireActive: () => { throw Object.assign(new Error("turn ended"), { status: 401 }); },
+      signal: aborted.signal,
+    });
+    expect((cancelReply as Reply | null)?.status).toBe(401);
+    expect(client(office).created).toHaveLength(1);
+  });
 });
