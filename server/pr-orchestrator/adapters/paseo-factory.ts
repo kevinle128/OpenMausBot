@@ -1,10 +1,8 @@
 import type { PaseoConnection } from "../../paseo/connection.ts";
-import { DUPLICATE_DAEMON } from "../../paseo/hosts/service.ts";
 import { PortUnavailableError, SpawnSkippedError, type AgentRuntimePort, type OwnerResolver } from "../ports.ts";
 import type { Owner } from "../types.ts";
 import type { AdapterContext, PaseoHostLookup } from "./build.ts";
 import { createPaseoRuntime } from "./paseo-runtime.ts";
-import { parsePrUrl } from "./pr-url.ts";
 
 /** An owner with this host id matches no host and is left alone. */
 const LEGACY_HOST_ID = "local";
@@ -27,7 +25,7 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
   const serverIdOf = (id: string): string | null => hosts.list().find(host => host.id === id)?.serverId ?? hosts.connection(id)?.serverId ?? null;
 
   /** Hosts that are enabled but refused at the moment: each is started when its connection connects. */
-  const awaiting = new Map<string, { connection: PaseoConnection; active: boolean; stop(): void }>();
+  const awaiting = new Map<string, { connection: PaseoConnection; stop(): void }>();
   const stopAwaiting = (id: string): void => {
     awaiting.get(id)?.stop();
     awaiting.delete(id);
@@ -45,16 +43,11 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
     const connection = view ? hosts.connection(id) : null;
     if (!connection) return;
     if (view!.status === "error") {
-      if (view!.lastError === DUPLICATE_DAEMON) {
-        stopAwaiting(id);
-        return;
-      }
       if (awaiting.get(id)?.connection === connection) return;
       stopAwaiting(id);
-      const entry = { connection, active: true, stop: () => { entry.active = false; connection.off("connected", onConnected); } };
-      const onConnected = () => { if (entry.active) onAdded(id); };
+      const onConnected = () => onAdded(id);
       connection.on("connected", onConnected);
-      awaiting.set(id, entry);
+      awaiting.set(id, { connection, stop: () => connection.off("connected", onConnected) });
       return;
     }
     if (running.get(id)?.connection === connection) return;
@@ -95,8 +88,6 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
   const resolver: OwnerResolver = {
     name: "paseo-timeline",
     async resolve(pr) {
-      if (pr.url === null || !parsePrUrl(pr.url, [new URL(ctx.config().adapters.forge.gitlab.baseUrl).host])) return "next";
-      if (running.size === 0 && awaiting.size === 0) throw new PortUnavailableError("no Paseo host is enabled");
       let unavailable: PortUnavailableError | null = null;
       for (const one of running.values()) {
         try {
@@ -107,9 +98,8 @@ export function paseoRuntime(hosts: PaseoHostLookup | null, ctx: AdapterContext)
           unavailable = error;
         }
       }
-      // A host that cannot answer or is still connecting may hold the PR's agent: wait instead of calling the PR ownerless.
+      // A host that cannot answer may hold the PR's agent: wait instead of calling the PR ownerless.
       if (unavailable) throw unavailable;
-      if (awaiting.size > 0) throw new PortUnavailableError("a Paseo host is not connected");
       return "next";
     },
   };

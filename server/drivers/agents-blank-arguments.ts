@@ -9,7 +9,6 @@ function jsonRecord(value: unknown): value is Json {
  * elsewhere a blank can be the value itself, such as a cleared room bulletin or a bot's private folder. */
 const BLANK_MEANS_LEFT_OUT: Readonly<Record<string, readonly string[]>> = {
   coordinate_bots: ["group_id", "reason", "thread", "title", "reply", "done_when", "answers", "files"],
-  create_workspace: ["title", "branchName", "baseBranch"],
   session_search: ["thread_id", "message_id", "query", "since", "until", "scope"],
   show_html: ["html", "jsx", "path"],
   // A blank text, or a blank old_text where the action needs one, is a mistake the schema names, not "not given".

@@ -178,7 +178,8 @@ describe("HITL on every host", () => {
     expect(new Set(history.map((line) => line.key)).size).toBe(2);
   });
 
-  it("does not allow a read-only git step when host B's daemon says the directory is not safe, and still allows it on A", async () => {
+  // The git auto-allow trusts only a POSIX absolute directory, so a Windows path is always asked about.
+  it.skipIf(process.platform === "win32")("does not allow a read-only git step when host B's daemon says the directory is not safe, and still allows it on A", async () => {
     gitAnswer = { "a:6767": git(true), "b:6767": git(false) };
     await addHosts("a:6767", "b:6767");
     bridge = startBridge();

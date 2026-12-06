@@ -122,7 +122,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
         const serverId = await this.testConnect(checked.connection, patch.password || (connectionChanged ? undefined : this.password(current)));
         if (this.closed) throw new Error(STOPPING);
         this.assertUnique(serverId, id);
-        next = { ...checked, serverId: connectionChanged ? serverId : serverId ?? current.serverId };
+        next = { ...checked, serverId: connectionChanged ? serverId : current.serverId ?? serverId };
       }
       // A saved password belongs to the daemon it was typed for: another destination never inherits it.
       const secret = patch.password || (connectionChanged ? "" : undefined);
@@ -138,8 +138,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
         const connection = this.connections.get(id);
         this.duplicates.delete(id);
         if (next.enabled) {
-          if (connection) await this.close(id);
-          if (!this.closed) this.open(next).start();
+          if (!this.closed) (connection ?? this.open(next)).start();
           this.emit("hostAdded", id);
         } else {
           this.emit("hostRemoved", id);
@@ -216,13 +215,12 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
   }
 
   private open(record: PaseoHostRecord): PaseoConnection {
-    const label = () => this.records.find((item) => item.id === record.id)?.label ?? record.label;
     const connection = new PaseoConnection({
       createClient: () => this.deps.createClient(record.connection, this.password(record)),
       ...(this.deps.restartBackoffMs ? { restartBackoffMs: this.deps.restartBackoffMs } : {}),
-      log: (message) => this.log(`${message} [${label()}]`),
+      log: (message) => this.log(`${message} [${record.label}]`),
     });
-    connection.on("error", (error) => this.log(`paseo host ${label()}: listener failed (${error instanceof Error ? error.message : String(error)})`));
+    connection.on("error", (error) => this.log(`paseo host ${record.label}: listener failed (${error instanceof Error ? error.message : String(error)})`));
     connection.on("connected", () => { if (this.connections.get(record.id) === connection) this.reached(record.id, connection); });
     this.connections.set(record.id, connection);
     return connection;
@@ -232,26 +230,12 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
   private reached(id: string, connection: PaseoConnection): void {
     const serverId = connection.serverId;
     const held = serverId !== null && this.records.some((other) => other.id !== id && other.enabled && !this.duplicates.has(other.id) && other.serverId === serverId);
+    this.learn(id, serverId);
     if (held) {
-      this.clearServerId(id);
       this.duplicates.add(id);
       this.log(`paseo host ${this.records.find((item) => item.id === id)?.label ?? id}: ${DUPLICATE_DAEMON}`);
       this.emit("hostRemoved", id);
       void this.track(connection.stop());
-      return;
-    }
-    this.learn(id, serverId);
-  }
-
-  /** Clears a stale persisted daemon id when a duplicate host is stopped, so it never blocks edits on the host that holds that daemon. */
-  private clearServerId(id: string): void {
-    const record = this.records.find((item) => item.id === id);
-    if (!record || record.serverId === null) return;
-    this.records = this.records.map((item) => (item.id === id ? { ...item, serverId: null } : item));
-    try {
-      writeHosts(this.hostsPath, this.records);
-    } catch {
-      this.log(`paseo host ${record.label}: could not clear the daemon id`);
     }
   }
 
