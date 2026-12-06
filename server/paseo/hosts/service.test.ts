@@ -73,7 +73,8 @@ describe("PaseoHosts", () => {
     expect(service.list()).toEqual([]);
   });
 
-  it("keeps the password on disk with mode 0600 and keeps it when an update sends an empty one", async () => {
+  // Windows has no POSIX file modes: stat reports 0o666 whatever mode was asked for.
+  it.skipIf(process.platform === "win32")("keeps the password on disk with mode 0600 and keeps it when an update sends an empty one", async () => {
     const daemon = daemons.add("laptop:6767", "srv-laptop");
     daemon.requiredPassword = "s3cret";
     const service = hosts();
@@ -292,7 +293,8 @@ describe("PaseoHosts", () => {
     expect(removed).toEqual([a.id]);
   });
 
-  it("stops a connection that reached a held daemon even when saving its error state fails", async () => {
+  // Windows ignores chmod on a directory, so the save never fails there.
+  it.skipIf(process.platform === "win32")("stops a connection that reached a held daemon even when saving its error state fails", async () => {
     const x = daemons.add("a:6767", "srv-x");
     daemons.add("b:6767", "srv-y");
     const lines: string[] = [];
@@ -328,7 +330,8 @@ describe("PaseoHosts", () => {
 describe("PaseoHosts lifecycle and secrets", () => {
   const secretsFile = () => join(dir, "paseo-host-secrets.json");
   const hostsFile = () => join(dir, "paseo-hosts.json");
-  const readable = process.getuid?.() === 0 ? it.skip : it;
+  // Root and Windows ignore chmod, so a directory cannot be made unwritable there.
+  const readable = process.getuid?.() === 0 || process.platform === "win32" ? it.skip : it;
 
   it("clears the saved password when the connection changes without a new one, and the new daemon never gets it", async () => {
     daemons.add("laptop:6767", "srv-laptop").requiredPassword = "s3cret";

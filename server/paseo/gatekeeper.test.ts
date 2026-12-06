@@ -467,7 +467,8 @@ describe("Paseo gatekeeper: Jev Guard decides what the rules do not allow", () =
 describe("Paseo gatekeeper: git reads are checked on the agent's host", () => {
   const answer = (safe: boolean) => async (cwd: string) => ({ cwd, safe, reason: safe ? null : "core.pager is set", requestId: "g" });
 
-  it("allows a read-only git command when the daemon says the directory is safe, asking for the agent's own directory", async () => {
+  // The git auto-allow trusts only a POSIX absolute directory, so a Windows path is always asked about.
+  it.skipIf(process.platform === "win32")("allows a read-only git command when the daemon says the directory is safe, asking for the agent's own directory", async () => {
     const f = fixture({ gitReadonly: answer(true) });
     f.connection.emit("permissionRequested", f.shell("r1", "git status"));
     await flush();

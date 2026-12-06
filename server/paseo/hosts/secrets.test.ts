@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -25,8 +25,8 @@ describe("host password store", () => {
   });
 
   it("throws on a read error that is not a missing file", () => {
-    writeFileSync(join(dir, "file"), "x");
-    expect(() => readHostPassword(join(dir, "file", "secrets.json"), "h1", "a:1")).toThrow();
+    mkdirSync(join(dir, "folder"));
+    expect(() => readHostPassword(join(dir, "folder"), "h1", "a:1")).toThrow();
   });
 
   it("does not echo the file content in the error", () => {

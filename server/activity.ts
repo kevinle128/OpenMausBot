@@ -64,12 +64,15 @@ type Described = { app: string | null; label: string; labelKey?: string; appKey?
 
 const APP_KEYS: Record<string, string> = { Team: "activity.app.team", Computer: "activity.app.computer", Research: "activity.app.research" };
 
-/** The agents server's X and research tools read as their own app. */
+/** The agents server's X and research tools read as their own app; a Paseo workspace reads as a work folder, since the
+ * English copy never says "workspace". */
 const RESEARCH_TOOL_LABELS: Record<string, Described> = {
   x_search: { app: "X", label: "Searched X", labelKey: "activity.tool.searchedX" },
   x_user_posts: { app: "X", label: "Read X posts", labelKey: "activity.tool.readXPosts" },
   x_post: { app: "X", label: "Read an X post", labelKey: "activity.tool.readXPost" },
   x_profile: { app: "X", label: "Looked up an X profile", labelKey: "activity.tool.lookedUpXProfile" },
+  list_workspaces: { app: "Team", appKey: "activity.app.team", label: "List work folders", labelKey: "activity.tool.team.listWorkFolders" },
+  create_workspace: { app: "Team", appKey: "activity.app.team", label: "Create work folder", labelKey: "activity.tool.team.createWorkFolder" },
   research_search: { app: "Research", appKey: "activity.app.research", label: "Searched research tools", labelKey: "activity.tool.searchedResearch" },
   research_endpoint: { app: "Research", appKey: "activity.app.research", label: "Read a research tool", labelKey: "activity.tool.readResearchTool" },
 };
@@ -79,6 +82,13 @@ const TEAM_ACTION_KEYS: Record<string, string> = {
   delete_trigger: "activity.tool.team.deleteTrigger",
   list_waits: "activity.tool.team.listWaits",
   wait_until: "activity.tool.team.waitUntil",
+  list_hosts: "activity.tool.team.listHosts",
+  create_agent: "activity.tool.team.createAgent",
+  send_agent_prompt: "activity.tool.team.sendAgentPrompt",
+  get_agent_status: "activity.tool.team.getAgentStatus",
+  get_agent_activity: "activity.tool.team.getAgentActivity",
+  wait_for_agent: "activity.tool.team.waitForAgent",
+  list_skills: "activity.tool.team.listSkills",
   add_mcp_server: "activity.tool.team.addMcpServer",
   app_settings: "activity.tool.team.appSettings",
   ask_bot: "activity.tool.team.askBot",

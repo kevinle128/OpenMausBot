@@ -425,7 +425,8 @@ describe("classifyPermission: read-only command bypasses", () => {
     expect(await allowed("sort a.txt | uniq -c")).toBe(true);
   });
 
-  it("allows git only when no setting makes a read run a program, checked in the directory the line works in", async () => {
+  // The git auto-allow trusts only a POSIX absolute directory, so a Windows path is always asked about.
+  it.skipIf(process.platform === "win32")("allows git only when no setting makes a read run a program, checked in the directory the line works in", async () => {
     // An absolute directory carries the current drive on Windows, so the test names the directories through resolve.
     const safe = resolve("/safe");
     const risky = resolve("/risky");
