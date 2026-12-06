@@ -53,7 +53,7 @@ export function startPaseoHosts(wiring: PaseoHostsWiring) {
   const hosts = new PaseoHosts({ dataDir: wiring.dataDir, createClient: createDaemonClient, log: (message) => console.log(message) });
   hosts.start();
   const routes = createPaseoHostRoutes({ hosts });
-  const tools = createPaseoToolRoutes({ hosts, enabled: wiring.toolsOn, directThread: (threadId) => Boolean(wiring.store.botByThread(threadId)) });
+  const tools = createPaseoToolRoutes({ hosts, enabled: wiring.toolsOn });
   const bridge = startPaseo(wiring, hosts);
   return { hosts, routes, tools, stop: async (): Promise<void> => { try { await bridge.stop(); } finally { await hosts.stop(); } } };
 }

@@ -148,14 +148,7 @@ export function permissionTarget(request: Pick<PaseoPermissionRequest, "detail" 
 
 type Step = { kind: "allow"; rule: string } | { kind: "filter" } | { kind: "ask"; rule: string };
 
-/** Joins a relative operand against the shell's working directory when it differs from the agent's workspace root; null when the shell directory is unknown. */
-function pathInShell(filePath: string, shellCwd: string | undefined, baseCwd: string | undefined): string | null {
-  if (shellCwd === baseCwd || filePath.startsWith("/")) return filePath;
-  if (!shellCwd) return null;
-  return `${shellCwd.replace(/\/+$/, "")}/${filePath}`;
-}
-
-async function readsOnlyEnvFiles(tool: string, args: string[], context: PermissionContext, shellCwd: string | undefined): Promise<boolean> {
+async function readsOnlyEnvFiles(tool: string, args: string[], context: PermissionContext): Promise<boolean> {
   const safe = SAFE_FLAGS[tool]!;
   const operands: string[] = [];
   for (const arg of args) {
@@ -171,17 +164,13 @@ async function readsOnlyEnvFiles(tool: string, args: string[], context: Permissi
   for (const file of files) {
     // The shell opens the literal argument, so a file or link really named like that must not slip through the prefix.
     if (file.startsWith(APPROVED_PREFIX)) {
-      const literal = pathInShell(file, shellCwd, context.cwd);
-      if (literal === null || (await literalExists(context, literal))) {
+      if (await literalExists(context, file)) {
         if (context.hazard) context.hazard.hit = true;
         return false;
       }
-      const target = pathInShell(file.slice(APPROVED_PREFIX.length), shellCwd, context.cwd);
-      if (target === null || !(await isRegularFile(context, target))) return false;
-    } else {
-      if (!isEnvFilePath(file)) return false;
-      const target = pathInShell(file, shellCwd, context.cwd);
-      if (target === null || !(await isEnvFile(context, target))) return false;
+      if (!(await isRegularFile(context, file.slice(APPROVED_PREFIX.length)))) return false;
+    } else if (!isEnvFilePath(file) || !(await isEnvFile(context, file))) {
+      return false;
     }
   }
   return true;
@@ -207,9 +196,9 @@ function isPipeFilter(tool: string, args: string[]): boolean {
 }
 
 /** One command with no pipe or separator. */
-async function classifyStep(tokens: string[], context: PermissionContext, shellCwd: string | undefined): Promise<Step> {
+async function classifyStep(tokens: string[], context: PermissionContext): Promise<Step> {
   const [tool, ...args] = tokens as [string, ...string[]];
-  if (ENV_FILE_READERS.has(tool) && (await readsOnlyEnvFiles(tool, args, context, shellCwd))) {
+  if (ENV_FILE_READERS.has(tool) && (await readsOnlyEnvFiles(tool, args, context))) {
     return { kind: "allow", rule: args.some((arg) => arg.startsWith(APPROVED_PREFIX)) ? "approved-file-read-command" : "env-file-read-command" };
   }
   if (isPipeFilter(tool, args)) return { kind: "filter" };
@@ -222,11 +211,11 @@ async function classifyStep(tokens: string[], context: PermissionContext, shellC
  * read or a pipe filter after a pipe. Anything else is `ask`: the gatekeeper then lets Jev Guard judge it, except an
  * `ask` with `hazard` set, which only the person may allow.
  */
-async function classifyCommand(command: string, context: PermissionContext, shellCwd: string | undefined): Promise<PermissionDecision> {
-  const strict = await classifyStrictCommand(command, context, shellCwd);
+async function classifyCommand(command: string, context: PermissionContext): Promise<PermissionDecision> {
+  const strict = await classifyStrictCommand(command, context);
   if (strict.verdict !== "ask") return strict;
   const readOnly = await readOnlyCommand(command, {
-    cwd: shellCwd,
+    cwd: context.cwd,
     gitConfigSafe: context.gitConfigSafe ?? (() => false),
     // The shell opens the name in the directory a leading `cd` moved to; an unknown directory cannot be checked.
     // The name is joined as text, so no `..` in it is folded away before the check.
@@ -241,7 +230,7 @@ async function classifyCommand(command: string, context: PermissionContext, shel
   return readOnly ? { verdict: "allow", rule: READ_ONLY_RULE } : strict;
 }
 
-async function classifyStrictCommand(command: string, context: PermissionContext, shellCwd: string | undefined): Promise<PermissionDecision> {
+async function classifyStrictCommand(command: string, context: PermissionContext): Promise<PermissionDecision> {
   if (SHELL_SYNTAX.test(command)) return { verdict: "ask", rule: "shell-syntax" };
   const parts = command.split(SEPARATORS);
   const steps: Array<{ tokens: string[] | null; afterPipe: boolean }> = [];
@@ -250,11 +239,11 @@ async function classifyStrictCommand(command: string, context: PermissionContext
   }
   if (steps.some((step) => !step.tokens?.length)) return { verdict: "ask", rule: "unparseable-command" };
   if (steps.length === 1) {
-    const step = await classifyStep(steps[0]!.tokens!, context, shellCwd);
+    const step = await classifyStep(steps[0]!.tokens!, context);
     return step.kind === "allow" ? { verdict: "allow", rule: step.rule } : { verdict: "ask", rule: step.kind === "ask" ? step.rule : "other-command" };
   }
   for (const { tokens, afterPipe } of steps) {
-    const step = await classifyStep(tokens!, context, shellCwd);
+    const step = await classifyStep(tokens!, context);
     if (step.kind === "allow" || (step.kind === "filter" && afterPipe)) continue;
     return { verdict: "ask", rule: "compound-command" };
   }
@@ -276,8 +265,8 @@ export async function classifyPermission(
       : { verdict: "ask", rule: "other-file", hazard: true };
   }
   const hazard = { hit: false };
-  // Keep context.cwd pinned to the agent's workspace confinement root for inspectPath; track the shell's working directory separately.
-  const shellCwd = target.cwd !== undefined ? namedDir(target.cwd) : context.cwd;
-  const decision = await classifyCommand(target.command, { ...context, hazard }, shellCwd);
+  // The shell runs where the call says, else where the agent works: every check below is about that directory.
+  const cwd = target.cwd !== undefined ? namedDir(target.cwd) : context.cwd;
+  const decision = await classifyCommand(target.command, { ...context, hazard, cwd });
   return decision.verdict === "ask" && hazard.hit ? { ...decision, hazard: true } : decision;
 }

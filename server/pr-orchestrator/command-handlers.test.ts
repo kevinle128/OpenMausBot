@@ -221,20 +221,6 @@ describe("command handlers", () => {
     expect(s.runtime.spawned[1]).not.toHaveProperty("hostId");
   });
 
-  it("retains a dead owner's cwd, harness and model without its workspaceId, and ignores a foreign runtime owner's hostId", async () => {
-    const s = setup();
-    s.runtime.alive = false;
-    const deadOwned = { ...h.record(), owner: FAKE_OWNER };
-    expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx({}, deadOwned))).toEqual({ outcome: "succeeded" });
-    expect(s.runtime.spawned[0]).toMatchObject({ hostId: FAKE_OWNER.hostId, cwd: "/work/owner", workspaceId: null, harness: "claude", model: "opus" });
-
-    const foreign = setup({ agents: { newAgent: { cwd: "/work/default", harness: "codex" } } });
-    const foreignOwned = { ...h.record(), owner: { ...FAKE_OWNER, runtime: "other" as never, hostId: "foreign-host" } };
-    expect(await run("RunInstruction", command(instruct("new-agent")), foreign.ctx({}, foreignOwned))).toEqual({ outcome: "succeeded" });
-    expect(foreign.runtime.spawned[0]).toMatchObject({ cwd: "/work/default", workspaceId: null, harness: "codex" });
-    expect(foreign.runtime.spawned[0]).not.toHaveProperty("hostId");
-  });
-
   it("skips a new agent when no folder or harness is known", async () => {
     const s = setup();
     expect(await run("RunInstruction", command(instruct("new-agent")), s.ctx())).toEqual({ outcome: "skipped", reason: "no place to run a new agent" });

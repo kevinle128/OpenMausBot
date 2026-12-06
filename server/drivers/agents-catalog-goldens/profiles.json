@@ -1732,8 +1732,8 @@
     ]
   },
   "default+paseo": {
-    "bytes": 63337,
-    "sha256": "a867c9fb2a1da47cd28bdd8957d66bcd514cbd7d6baba3751888a765e0d35609",
+    "bytes": 63265,
+    "sha256": "84a0d738ad4b8d47c42b988f345cc3386d2f3ae531970ed695c0050792a98132",
     "tools": [
       "tool_result_read",
       "list_room_targets",
@@ -1798,8 +1798,8 @@
     ]
   },
   "skills+shared+voice+x+team+images+hosting+paseo": {
-    "bytes": 76340,
-    "sha256": "94200d6dd2344ca504b2a8ae72968f652d83e578bf7bc7590ee113cc94d0cbbc",
+    "bytes": 76268,
+    "sha256": "e70a8413ba0d2125f30c0b1421993de6ec90686108b0bceaa7bbe9b019a802c5",
     "tools": [
       "tool_result_read",
       "list_shared_computers",

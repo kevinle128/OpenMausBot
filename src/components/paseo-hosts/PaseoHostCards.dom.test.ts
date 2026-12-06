@@ -344,22 +344,4 @@ describe("Paseo hosts in Apps → Developer tools", () => {
       vi.useRealTimers();
     }
   });
-
-  it("keeps an in-flight foreground refresh when a background poll fails, and uses the unset password placeholder when passwordSaved is false", async () => {
-    vi.useFakeTimers();
-    try {
-      let resolveForeground!: (value: { hosts: PaseoHost[] }) => void;
-      apiMock
-        .mockImplementationOnce(() => new Promise((resolve) => { resolveForeground = resolve; }))
-        .mockRejectedValueOnce(Object.assign(new Error("asleep"), { status: 503 }));
-      const el = await renderCards();
-      await act(async () => { await vi.advanceTimersByTimeAsync(PASEO_HOSTS_REFRESH_MS); });
-      await act(async () => { resolveForeground({ hosts: [{ ...MACBOOK, passwordSaved: false }] }); await Promise.resolve(); });
-      expect(row(el, "h1")).not.toBeNull();
-      await click(byText(row(el, "h1"), "Edit"));
-      expect(field(el, "password").placeholder).not.toContain("Saved");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });

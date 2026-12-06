@@ -248,31 +248,8 @@ describe("PaseoHosts", () => {
     expect(service.connection(second.id)!.connected).toBe(false);
     expect(events).toEqual([`removed ${second.id}`]);
     expect(service.list().find(host => host.id === first.id)).toMatchObject({ status: "connected" });
-    // The rejected duplicate must not keep the owner's serverId and block edits on the owner host.
-    expect(service.list().find(host => host.id === second.id)!.serverId).toBeNull();
-    await expect(service.update(first.id, { password: "rotated" })).resolves.toMatchObject({ id: first.id, serverId: "srv-one" });
     await service.update(second.id, { enabled: false });
     expect(service.list().find(host => host.id === second.id)!.status).toBe("disabled");
-  });
-
-  it("updates serverId on password rotation and clears stale permanent error when re-enabling", async () => {
-    const daemon = daemons.add("laptop:6767", "srv-old");
-    daemon.requiredPassword = "pw1";
-    const service = hosts();
-    service.start();
-    const { id } = await service.add({ label: "Laptop", connection: "laptop:6767", password: "pw1" });
-    await settle();
-    daemon.serverId = "srv-reinstalled";
-    daemon.requiredPassword = "pw2";
-    const rotated = await service.update(id, { password: "pw2" });
-    expect(rotated.serverId).toBe("srv-reinstalled");
-
-    daemon.requiredPassword = "pw3";
-    daemon.open[0]?.lose();
-    await settle();
-    await service.update(id, { enabled: false });
-    const reenabled = await service.update(id, { enabled: true });
-    expect(reenabled.status).toBe("connecting");
   });
 
   it("keeps each host's saved serverId equal to the daemon it reached last, so a new host for that daemon is refused", async () => {

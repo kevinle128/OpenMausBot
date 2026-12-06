@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, parse } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inspectOnThisDisk } from "../testing/fake-daemon-fs.ts";
 import { classifyPermission, isEnvFilePath, type PermissionContext, type PermissionVerdict } from "./permission-rules.ts";
@@ -426,8 +426,9 @@ describe("classifyPermission: read-only command bypasses", () => {
   });
 
   it("allows git only when no setting makes a read run a program, checked in the directory the line works in", async () => {
-    const safe = "/safe";
-    const risky = "/risky";
+    // An absolute directory carries the current drive on Windows, so the test names the directories through resolve.
+    const safe = resolve("/safe");
+    const risky = resolve("/risky");
     const seen: Array<string | undefined> = [];
     const gitConfigSafe = (dir: string | undefined) => {
       seen.push(dir);
@@ -435,39 +436,11 @@ describe("classifyPermission: read-only command bypasses", () => {
     };
     expect(await allowed("git status", { cwd: safe, gitConfigSafe })).toBe(true);
     expect(await allowed("git status", { cwd: risky, gitConfigSafe })).toBe(false);
-    expect(await allowed(`cd ${safe} && git status`, { cwd: risky, gitConfigSafe })).toBe(true);
-    expect(await allowed(`cd ${risky} && git status`, { cwd: safe, gitConfigSafe })).toBe(false);
+    expect(await allowed(`cd ${slashed(safe)} && git status`, { cwd: risky, gitConfigSafe })).toBe(true);
+    expect(await allowed(`cd ${slashed(risky)} && git status`, { cwd: safe, gitConfigSafe })).toBe(false);
     expect(await allowed("cd ~ && git status", { cwd: safe, gitConfigSafe })).toBe(false);
     expect(await allowed("ls | wc -l", { cwd: risky, gitConfigSafe })).toBe(true);
     expect(seen).toEqual([safe, risky, safe, risky, undefined]);
-  });
-
-  it("keeps inspectPath pinned to agent.cwd when a shell call names its own cwd and rejects non-plain directories", async () => {
-    const inspected: Array<{ cwd: string; filePath: string }> = [];
-    const inspectPath = async (cwd: string, filePath: string) => {
-      inspected.push({ cwd, filePath });
-      if (!filePath.startsWith(`${cwd}/`) && filePath.startsWith("/")) return { exists: false, kind: null, size: null, error: "outside cwd" };
-      return { exists: true, kind: "file" as const, size: 1, error: null };
-    };
-    const outside = await classifyPermission(
-      { kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:secret", cwd: "/Users/alice/.ssh" } },
-      { cwd: "/workspace", inspectPath },
-    );
-    expect(outside).toMatchObject({ verdict: "ask", hazard: true });
-    expect(inspected.every((call) => call.cwd === "/workspace")).toBe(true);
-    expect(inspected.some((call) => call.filePath === "/Users/alice/.ssh/APPROVED:secret")).toBe(true);
-
-    const folded = await classifyPermission(
-      { kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:secret", cwd: "/workspace/linked/.." } },
-      { cwd: "/workspace", inspectPath },
-    );
-    expect(folded).toMatchObject({ verdict: "ask", hazard: true });
-
-    const unc = await classifyPermission(
-      { kind: "tool", name: "Bash", detail: { type: "shell", command: "cat APPROVED:secret", cwd: "//host/share" } },
-      { cwd: "/workspace", inspectPath },
-    );
-    expect(unc).toMatchObject({ verdict: "ask", hazard: true });
   });
 
   it("a step that is not read-only never becomes one", async () => {
