@@ -64,13 +64,10 @@ export function createOutsideLineage(deps: OutsideLineageDeps) {
     return sources;
   }
 
-  const isOutsideWebhook = (run: RoutineRun | null | undefined): boolean =>
-    run?.triggerSource === "webhook" && run.webhookId !== "paseo-dispatcher";
-
   /** A webhook or app event drove this conversation: its record, its run, a payload posted into it, or a conversation that handed it the work. */
   const outsideDrivenThread = (threadId: string): boolean => outsideDriven(threadId, {
     marked,
-    webhookRun: (id) => isOutsideWebhook(deps.activeRun(id)),
+    webhookRun: (id) => deps.activeRun(id)?.triggerSource === "webhook",
     webhookPosted: (id) => store.messagesFor(id).some((line) => line.webhookPost),
     handedFrom: (id) => deps.active().filter((node) => node.threadId === id).flatMap((node) => handedFrom(node.id)),
   });
@@ -145,7 +142,7 @@ export function createOutsideLineage(deps: OutsideLineageDeps) {
   /** At every start: what ran without a record of its own, or was still in flight, keeps its lineage. */
   function settle(runs: readonly RoutineRun[], eventChat: (run: RoutineRun) => string | undefined): void {
     for (const run of runs) {
-      if (!isOutsideWebhook(run) || !run.threadId) continue;
+      if (run.triggerSource !== "webhook" || !run.threadId) continue;
       // Off a Cloud a wait's follow-up runs in the person's own chat.
       if (deps.home || run.eventSource !== "wait") mark(run.threadId);
       const chat = eventChat(run);

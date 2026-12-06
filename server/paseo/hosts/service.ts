@@ -19,11 +19,6 @@ export class NoSuchHostError extends Error {
 export class DuplicateDaemonError extends Error {
   constructor() { super("Another saved host already uses this daemon"); }
 }
-/** A host mutation arrived before `start()` or after `stop()`. */
-export class HostsStoppingError extends Error {
-  readonly status = 503;
-  constructor() { super(STOPPING); }
-}
 /** The fixed `lastError` of a host whose live connection reached a daemon that another enabled host holds. */
 export const DUPLICATE_DAEMON = "duplicate_daemon";
 
@@ -45,7 +40,7 @@ export interface PaseoHostInput { label: string; connection: string; password?: 
 export interface PaseoHostPatch { label?: string; connection?: string; password?: string; enabled?: boolean }
 
 /** The saved Paseo hosts and one live connection for each enabled one. */
-export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemoved: [id: string]; started: []; stopped: [] }> {
+export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemoved: [id: string] }> {
   private readonly hostsPath: string;
   private readonly secretsPath: string;
   private records: PaseoHostRecord[] = [];
@@ -54,7 +49,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
   private readonly chains = new Map<string, Promise<unknown>>();
   /** Hosts whose live connection reached a daemon another enabled host holds: they stay stopped until edited or enabled again. */
   private readonly duplicates = new Set<string>();
-  private closed = true;
+  private closed = false;
   /** Aborts of the test connections that are running, so a stop does not wait for them. */
   private readonly aborts = new Set<() => void>();
   /** Every client close that has started and not settled; stop() waits for them all. */
@@ -67,26 +62,19 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     this.deps = deps;
     this.hostsPath = join(deps.dataDir, "paseo-hosts.json");
     this.secretsPath = join(deps.dataDir, "paseo-host-secrets.json");
-    this.records = readHosts(this.hostsPath, (reason) => this.log(reason));
   }
 
   start(): void {
-    if (!this.closed) return;
     this.closed = false;
-    this.duplicates.clear();
     this.records = readHosts(this.hostsPath, (reason) => this.log(reason));
     for (const record of this.records) if (record.enabled) this.open(record).start();
-    this.emit("started");
   }
 
   async stop(): Promise<void> {
     this.closed = true;
-    this.duplicates.clear();
-    this.emit("stopped");
     for (const abort of this.aborts) abort();
-    const active = [...this.connections.values()];
+    await Promise.all([...[...this.connections.values()].map((connection) => this.track(connection.stop())), ...this.closing]);
     this.connections.clear();
-    await Promise.all([...active.map((connection) => this.track(connection.stop())), ...this.closing]);
   }
 
   private track<T>(task: Promise<T>): Promise<T> {
@@ -108,7 +96,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     const record = parsePaseoHostRecord({ id: randomUUID(), label: input.label, connection: input.connection, enabled: true, serverId: null });
     return this.serialize(record.id, async () => {
       const serverId = await this.testConnect(record.connection, input.password || undefined);
-      if (this.closed) throw new HostsStoppingError();
+      if (this.closed) throw new Error(STOPPING);
       this.assertUnique(serverId, record.id);
       const saved = { ...record, serverId };
       this.persist(saved.id, [...this.records, saved], input.password || undefined);
@@ -132,7 +120,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
       let next = checked;
       if (connectionChanged || patch.password) {
         const serverId = await this.testConnect(checked.connection, patch.password || (connectionChanged ? undefined : this.password(current)));
-        if (this.closed) throw new HostsStoppingError();
+        if (this.closed) throw new Error(STOPPING);
         this.assertUnique(serverId, id);
         next = { ...checked, serverId: connectionChanged ? serverId : serverId ?? current.serverId };
       }
@@ -150,6 +138,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
         const connection = this.connections.get(id);
         this.duplicates.delete(id);
         if (next.enabled) {
+          if (connection) await this.close(id);
           if (!this.closed) this.open(next).start();
           this.emit("hostAdded", id);
         } else {
@@ -172,8 +161,8 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
   }
 
   private serialize<T>(id: string, task: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new HostsStoppingError());
-    const run = (this.chains.get(id) ?? Promise.resolve()).catch(() => {}).then(() => (this.closed ? Promise.reject(new HostsStoppingError()) : task()));
+    if (this.closed) return Promise.reject(new Error(STOPPING));
+    const run = (this.chains.get(id) ?? Promise.resolve()).catch(() => {}).then(() => (this.closed ? Promise.reject(new Error(STOPPING)) : task()));
     const tail = run.catch(() => {});
     this.chains.set(id, tail);
     void tail.then(() => { if (this.chains.get(id) === tail) this.chains.delete(id); });
@@ -244,7 +233,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     const serverId = connection.serverId;
     const held = serverId !== null && this.records.some((other) => other.id !== id && other.enabled && !this.duplicates.has(other.id) && other.serverId === serverId);
     if (held) {
-      this.clearLearned(id);
+      this.clearServerId(id);
       this.duplicates.add(id);
       this.log(`paseo host ${this.records.find((item) => item.id === id)?.label ?? id}: ${DUPLICATE_DAEMON}`);
       this.emit("hostRemoved", id);
@@ -254,7 +243,8 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     this.learn(id, serverId);
   }
 
-  private clearLearned(id: string): void {
+  /** Clears a stale persisted daemon id when a duplicate host is stopped, so it never blocks edits on the host that holds that daemon. */
+  private clearServerId(id: string): void {
     const record = this.records.find((item) => item.id === id);
     if (!record || record.serverId === null) return;
     this.records = this.records.map((item) => (item.id === id ? { ...item, serverId: null } : item));
@@ -288,7 +278,7 @@ export class PaseoHosts extends EventEmitter<{ hostAdded: [id: string]; hostRemo
     const timeoutMs = this.deps.testTimeoutMs ?? TEST_CONNECT_TIMEOUT_MS;
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Error("timeout");
-    const stopped = new HostsStoppingError();
+    const stopped = new Error(STOPPING);
     let abort: (() => void) | undefined;
     let detach: (() => void) | undefined;
     try {

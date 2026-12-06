@@ -345,32 +345,21 @@ describe("Paseo hosts in Apps → Developer tools", () => {
     }
   });
 
-  it("does not discard a foreground refresh when a concurrent background poll fails", async () => {
+  it("keeps an in-flight foreground refresh when a background poll fails, and uses the unset password placeholder when passwordSaved is false", async () => {
     vi.useFakeTimers();
     try {
       let resolveForeground!: (value: { hosts: PaseoHost[] }) => void;
       apiMock
         .mockImplementationOnce(() => new Promise((resolve) => { resolveForeground = resolve; }))
-        .mockRejectedValueOnce(new Error("503 My Cloud is asleep"));
+        .mockRejectedValueOnce(Object.assign(new Error("asleep"), { status: 503 }));
       const el = await renderCards();
       await act(async () => { await vi.advanceTimersByTimeAsync(PASEO_HOSTS_REFRESH_MS); });
-      await act(async () => {
-        resolveForeground({ hosts: [MACBOOK] });
-        await Promise.resolve();
-      });
+      await act(async () => { resolveForeground({ hosts: [{ ...MACBOOK, passwordSaved: false }] }); await Promise.resolve(); });
       expect(row(el, "h1")).not.toBeNull();
+      await click(byText(row(el, "h1"), "Edit"));
+      expect(field(el, "password").placeholder).not.toContain("Saved");
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("uses the blank password label when editing a host with no saved password", async () => {
-    apiMock.mockResolvedValueOnce({ hosts: [{ ...MACBOOK, passwordSaved: false }] });
-    const el = await renderCards();
-    await act(async () => {
-      (el.querySelector('button[aria-label="Edit MacBook"]') as HTMLButtonElement).click();
-    });
-    const passwordInput = el.querySelector('input[name="password"]') as HTMLInputElement;
-    expect(passwordInput.placeholder).not.toContain("Saved");
   });
 });

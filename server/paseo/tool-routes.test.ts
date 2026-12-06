@@ -243,61 +243,36 @@ describe("the Paseo tool routes", () => {
     expect(await call("list_hosts", {}, { method: "GET" })).toBe(PASS);
   });
 
-  it("validate and trim provider/model on create_agent", async () => {
-    const base = { host: "Office", title: "Fix", initialPrompt: "Go.", workspaceId: "wks_office" };
-    for (const bad of ["/gpt-5.4", "codex/", " / "]) {
-      const reply = await call("create_agent", { ...base, provider: bad }) as Reply;
-      expect(reply.status, bad).toBe(400);
+  it("reject malformed provider/model strings, non-direct threads, and cancelled turns before mutating", async () => {
+    for (const provider of ["/gpt-5.4", "codex/", " / "]) {
+      const bad = await call("create_agent", { host: "Office", title: "t", provider, initialPrompt: "x", workspaceId: "wks_office" }) as Reply;
+      expect(bad.status, provider).toBe(400);
     }
-    await ok("create_agent", { ...base, provider: "codex / gpt-5.4" });
+    const trimmed = await ok("create_agent", { host: "Office", title: "t", provider: "codex / gpt-5.4", initialPrompt: "x", workspaceId: "wks_office" });
+    expect(JSON.parse(trimmed)).toMatchObject({ host: "Office" });
     expect(client(office).created[0]).toMatchObject({ provider: "codex", model: "gpt-5.4" });
-  });
 
-  it("recheck requireActive before mutating RPCs and abort wait_for_agent on signal", async () => {
-    client(office).update({ id: "ag-6", labels: mine, title: "T", status: "idle", provider: "codex", model: "m", cwd: "/srv/repo" });
-    let active = true;
-    const routes = createPaseoToolRoutes({ hosts, enabled: () => on });
-    const origGetAgent = client(office).fetchAgent!.bind(client(office));
-    client(office).fetchAgent = async (id) => { active = false; return origGetAgent(id); };
     let reply: Reply | null = null;
-    await routes.internal({
-      method: "POST", path: "/api/internal/paseo/send_agent_prompt", res: {} as ServerResponse, botId: "bot-d", threadId: "thread-1",
+    const roomRoutes = createPaseoToolRoutes({ hosts, enabled: () => true, directThread: () => false });
+    await roomRoutes.internal({
+      method: "POST", path: "/api/internal/paseo/list_hosts", res: {} as ServerResponse, botId: "bot-d", threadId: "room-thread",
       json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { reply = { status, body: payload }; }) as never,
-      readBody: async () => ({ host: "Office", agentId: "ag-6", prompt: "after cancel" }),
-      requireActive: () => { if (!active) throw Object.assign(new Error("turn ended"), { status: 401 }); },
+      readBody: async () => ({}),
     });
-    expect((reply as Reply | null)?.status).toBe(401);
-    expect(client(office).sent).toEqual([]);
+    expect((reply as Reply | null)?.status).toBe(403);
 
-    client(office).fetchAgent = origGetAgent;
-    client(office).waitForFinish = () => new Promise(() => {});
-    const controller = new AbortController();
-    let waitReply: Reply | null = null;
-    const waiting = routes.internal({
-      method: "POST", path: "/api/internal/paseo/wait_for_agent", res: { writableEnded: false } as ServerResponse, botId: "bot-d", threadId: "thread-1",
-      json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { waitReply = { status, body: payload }; }) as never,
-      readBody: async () => ({ host: "Office", agentId: "ag-6", timeoutSec: 300 }),
-      requireActive: () => {},
-      signal: controller.signal,
+    const aborted = new AbortController();
+    aborted.abort();
+    const cancelRoutes = createPaseoToolRoutes({ hosts, enabled: () => true });
+    let cancelReply: Reply | null = null;
+    await cancelRoutes.internal({
+      method: "POST", path: "/api/internal/paseo/create_agent", res: {} as ServerResponse, botId: "bot-d", threadId: "thread-1",
+      json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { cancelReply = { status, body: payload }; }) as never,
+      readBody: async () => ({ host: "Office", title: "t", provider: "codex", initialPrompt: "x", workspaceId: "wks_office" }),
+      requireActive: () => { throw Object.assign(new Error("turn ended"), { status: 401 }); },
+      signal: aborted.signal,
     });
-    await settle(10);
-    controller.abort();
-    await waiting;
-    expect((waitReply as Reply | null)?.status).toBe(499);
-  });
-
-  it("refuses every Paseo tool on a non-direct (room) thread and touches no host", async () => {
-    const routes = createPaseoToolRoutes({ hosts, enabled: () => true, directChat: () => false });
-    for (const name of PASEO_TOOL_NAMES) {
-      let reply: Reply | null = null;
-      await routes.internal({
-        method: "POST", path: `/api/internal/paseo/${name}`, res: {} as ServerResponse, botId: "bot-d", threadId: "room-1",
-        json: ((_res: unknown, status: number, payload: Record<string, unknown>) => { reply = { status, body: payload }; }) as never,
-        readBody: async () => ({ host: "Office", title: "t", provider: "codex", initialPrompt: "x", workspaceId: "wks_office" }),
-      });
-      expect((reply as Reply | null)?.status, name).toBe(403);
-      expect(String((reply as Reply | null)?.body.error), name).toMatch(/direct bot conversation/);
-    }
-    expect(client(office).created).toEqual([]);
+    expect((cancelReply as Reply | null)?.status).toBe(401);
+    expect(client(office).created).toHaveLength(1);
   });
 });

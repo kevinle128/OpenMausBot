@@ -45,13 +45,13 @@ export function usePaseoHosts(refreshKey = 0) {
     const started = ++generation.current;
     try {
       const loaded = await api<{ hosts?: PaseoHost[] }>("/api/paseo/hosts", ...(signal ? [{ background: true, signal }] as const : []));
-      // An aborted read can still return an empty body; a failed or aborted poll never discards an earlier in-flight read.
+      // An aborted read can still return an empty body; it never changes the list.
       if (started > applied.current && !signal?.aborted) {
         applied.current = started;
         setHosts(loaded.hosts ?? []);
       }
     } catch {
-      if (started > applied.current && !signal?.aborted) setHosts((current) => current);
+      // Keep the last loaded list; a failed background poll must not discard an in-flight foreground refresh.
     }
   }, []);
   const refresh = useCallback(() => reload(), [reload]);
