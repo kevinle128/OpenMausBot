@@ -1,7 +1,7 @@
 /** The client-visible wire model for tasks, bots, messages and rooms. A field
  * here is one the server emits in every response and SSE frame that carries
  * the shape. */
-import type { PresenceFrame } from "./team-presence.ts";
+import type { PresenceFrame } from "./team-presence.ts"; import type { JevEvidence } from "./jev-evidence.ts";
 import type { DataBroadcast } from "./data-surface.ts";
 import type { ApprovalMode } from "./approval-mode.ts";
 import type { ToolScope } from "./tool-scope.ts"; import type { ToolGroup } from "./tool-groups.ts";
@@ -698,7 +698,7 @@ export interface OptionCardData extends WaitCardField, ComputerAskField, AccessR
   /** A provider's structured question set. */
   questionRequest?: QuestionRequestCardData;
   /** The options are the whole answer: clients offer no free-text reply. */
-  fixedOptions?: boolean;
+  fixedOptions?: boolean; /** Why a Paseo gatekeeper card was not approved without the person; fixed codes and numbers only. */ jevEvidence?: JevEvidence;
   quotaSwitch?: QuotaSwitchCardData;
   /** Asks before a bot uses the person's own computer; what its first call names, for the question in their language. */
   yourComputer?: { app?: string; site?: string; files?: boolean };

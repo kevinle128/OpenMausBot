@@ -68,7 +68,21 @@ a provider other than Jev, a call longer than 2000 characters (cut text could hi
 the rest), or answer slower than 3 seconds opens a card. A question with one plain
 yes option (Yes, Allow, Approve, Continue) is judged the same way and answered with
 that option; any other question is a card. Each allow is written to the Inbox with
-the rule `jev-guard` and the scores. The questions and thresholds are adapted from
+the rule `jev-guard`, the scores and Jev's reason (a fixed phrase, for example
+"rủi ro và mức cần duyệt đều thấp").
+
+Every card also carries what Jev, or a fixed rule, did with the request, as the data
+field `jevEvidence` (see `JevEvidence` in `packages/phone-protocol/src/jev-evidence.ts`):
+`source` is `answered` (Jev scored the call: `scores`, `level` and a `reason` code),
+`skipped` (Jev could not judge it: `skipped` is `off`, `no_key`, `job_off`, `timeout`,
+`error`, `too_long` or `other_provider`) or `rule` (a fixed rule kept it for you alone,
+named in `rule`; `not-a-tool-call` for a plan, a mode change or a question without one
+plain yes option). The field holds only numbers and fixed codes: no key and no text of
+the command. The Inbox reading view and the approval panel in the chat draw it as one
+Jev block (`src/components/JevEvidenceBlock.tsx`): a head line, a reason line and
+details on demand. A call Jev could not judge says why, with a link to Settings, AI,
+Routing and extraction when the cause is a missing key or a switched-off job. The card
+title keeps the tag "Jev: high risk"; the subtitle no longer repeats it. The questions and thresholds are adapted from
 [jev-guard](https://github.com/leepokai/jev-guard) (MIT, commit `cda06c4`).
 When an `omb secrets` request is approved, the live Paseo agent named on that
 request is sent one

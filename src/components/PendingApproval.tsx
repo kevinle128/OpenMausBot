@@ -11,6 +11,8 @@ import { approvalDetailText, outboundSummary } from "@/lib/approval-summary";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useInboxOrigin } from "./InboxLine";
+import { JevEvidenceBlock } from "./JevEvidenceBlock";
+import type { JevEvidence } from "../../shared/jev-evidence";
 import { yourComputerAsk } from "@/lib/your-computer";
 import { computerAskWords } from "@/lib/computer-ask";
 import { DESKTOP_DOWNLOAD_URL } from "../../shared/computer-ask";
@@ -154,6 +156,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   asker,
   actions,
   more,
+  jev,
 }: {
   pending: Pending;
   count: number;
@@ -163,6 +166,8 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   asker?: Asker;
   actions?: ReactNode;
   more?: ReactNode;
+  /** What Jev made of the request; the inbox draws it once itself, so only the chat dock passes it. */
+  jev?: JevEvidence;
   locale?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -230,6 +235,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
           <span>{heldNote}</span>
         </p>
       ))}
+      {jev && <JevEvidenceBlock evidence={jev} />}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">{actions}</div>
       <div id={detailsId} hidden={!open} className="mt-3 space-y-2">
         {hidden && (
