@@ -80,7 +80,7 @@ describe("the Jev block", () => {
   });
 
   it.each([
-    ["off", "no key", "No Jev key.", true], ["no_key", "no key", "No Jev key.", true], ["job_off", "no key", "No Jev key.", true],
+    ["off", "off", "Jev is off.", true], ["no_key", "no key", "No Jev key.", true], ["job_off", "off for this job", "Jev is off for this job.", true],
     ["timeout", "over 3 s", "Over 3 s, so you decide.", false], ["error", "error", "Jev had an error, so you decide.", false],
     ["too_long", "call too long", "Call over 2000 characters; only you decide.", false],
     ["other_provider", "other provider", "Answer from another provider, not used.", false],

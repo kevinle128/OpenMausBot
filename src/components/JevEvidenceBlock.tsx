@@ -7,7 +7,7 @@ import { GUARD_THRESHOLDS as LIMIT, type JevEvidence } from "../../shared/jev-ev
 
 type Scores = NonNullable<JevEvidence["scores"]>;
 type Skipped = NonNullable<JevEvidence["skipped"]>;
-type Miss = "noKey" | "timeout" | "error" | "tooLong" | "otherProvider";
+type Miss = "off" | "jobOff" | "noKey" | "timeout" | "error" | "tooLong" | "otherProvider";
 type Tone = "calm" | "info" | "high";
 
 /** What the guard waits for Jev and the longest call it sends; the card names both, so they are stated once. */
@@ -16,7 +16,7 @@ const CALL_CHARS = 2000;
 const LOW = 0.3;
 const VERY_LOW_RISK = 0.5;
 
-const MISS_OF: Record<Skipped, Miss> = { off: "noKey", no_key: "noKey", job_off: "noKey", timeout: "timeout", error: "error", too_long: "tooLong", other_provider: "otherProvider" };
+const MISS_OF: Record<Skipped, Miss> = { off: "off", no_key: "noKey", job_off: "jobOff", timeout: "timeout", error: "error", too_long: "tooLong", other_provider: "otherProvider" };
 
 const TONE: Record<Tone, string> = {
   calm: "bg-ink/[0.045]",
@@ -109,7 +109,7 @@ function lookOf(evidence: JevEvidence): Look {
     return { tone: "info", Icon: Lock, label: t("inbox.jev.label.rule"), detail: t("inbox.jev.detail.rule"), why: t(why), settings: false, details: <p className={FACT}>{t("inbox.jev.rule.fixed")}</p> };
   }
   const miss = MISS_OF[evidence.skipped ?? "error"];
-  const noKey = miss === "noKey";
+  const noKey = miss === "off" || miss === "jobOff" || miss === "noKey";
   const numbers = { seconds: WAIT_SECONDS, chars: CALL_CHARS };
   return {
     tone: "info", Icon: CircleHelp, label: t("inbox.jev.label.none"), detail: t(`inbox.jev.miss.short.${miss}`, numbers), why: t(`inbox.jev.miss.line.${miss}`, numbers), settings: noKey,
