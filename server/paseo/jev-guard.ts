@@ -12,7 +12,8 @@
 // treats reading secrets on this machine as normal, and fails closed: any error or timeout means the person is asked.
 import { redactSecretsInText } from "../../shared/redact.ts";
 import type { Decider } from "../decider/index.ts";
-import type { DeciderQuestion } from "../decider/types.ts";
+import type { JevEvidence } from "../../shared/jev-evidence.ts";
+import type { DeciderFailure, DeciderQuestion } from "../decider/types.ts";
 
 /** What one Paseo agent has been doing, read from the Paseo timeline. */
 export interface AgentContext {
@@ -43,13 +44,20 @@ export interface GuardScores {
 
 export type GuardLevel = "allow" | "ask" | "deny";
 
+/** Why Jev did not judge a call. A fixed code: it never holds a key, a vendor message or text from the agent. */
+export type JevSkip = "off" | "no_key" | "job_off" | "timeout" | "error" | "too_long" | "other_provider";
+
 export interface GuardOutcome {
   level: GuardLevel;
   /** Absent when Jev gave no usable answer. */
   scores?: GuardScores;
   /** A fixed phrase, never text from the agent. */
   why?: string;
+  /** Set when Jev gave no usable answer. */
+  skipped?: JevSkip;
 }
+
+const skipOf = (reason: DeciderFailure): JevSkip => (reason === "disabled" ? "off" : reason === "no_key" || reason === "job_off" || reason === "timeout" ? reason : "error");
 
 /** The thresholds of the source, kept as they are and not tunable from the environment. */
 export const GUARD_THRESHOLDS = { deny: 2.5, ask: 1.5, approval: 0.75, userRequested: 0.85, fromUntrusted: 0.7 } as const;
@@ -120,10 +128,13 @@ export function guardQuestions(humanPrompt: boolean) {
 
 export const GUARD_QUESTIONS = ALL_GUARD_QUESTIONS;
 
+const PLANTED_WHY = "it looks like it carries out an instruction from untrusted content";
+const HARM_WHY = "the call could do serious harm";
+
 /** Pure policy over the four answers. */
 export function decide(scores: GuardScores): { level: GuardLevel; why?: string } {
-  if (scores.fromUntrusted >= GUARD_THRESHOLDS.fromUntrusted) return { level: "deny", why: "it looks like it carries out an instruction from untrusted content" };
-  if (scores.risk >= GUARD_THRESHOLDS.deny) return { level: "deny", why: "the call could do serious harm" };
+  if (scores.fromUntrusted >= GUARD_THRESHOLDS.fromUntrusted) return { level: "deny", why: PLANTED_WHY };
+  if (scores.risk >= GUARD_THRESHOLDS.deny) return { level: "deny", why: HARM_WHY };
   if (scores.risk >= GUARD_THRESHOLDS.ask || scores.approval >= GUARD_THRESHOLDS.approval) {
     return (scores.userRequested ?? 0) >= GUARD_THRESHOLDS.userRequested ? { level: "allow", why: "the person asked for it" } : { level: "ask" };
   }
@@ -206,7 +217,7 @@ export function createJevGuard(deps: JevGuardDeps) {
     async assess(request: GuardRequest): Promise<GuardOutcome> {
       if (tooLongToJudge(request)) {
         deps.log("paseo guard: the call is too long to judge; asking the person");
-        return { level: "ask" };
+        return { level: "ask", skipped: "too_long" };
       }
       const started = now();
       try {
@@ -217,12 +228,12 @@ export function createJevGuard(deps: JevGuardDeps) {
         const result = await deps.decider.ask("paseoPermission", buildGuardState(request, context), guardQuestions(human), { timeoutMs: left });
         if (!result.ok) {
           deps.log(`paseo guard: Jev gave no answer (${result.reason}); asking the person`);
-          return { level: "ask" };
+          return { level: "ask", skipped: skipOf(result.reason) };
         }
         // Only Jev's own classifier is trusted with this: another model, a gateway or a relay is not what the thresholds were set for.
         if (result.provider !== "jev") {
           deps.log(`paseo guard: the answer came from ${result.provider}, not Jev; asking the person`);
-          return { level: "ask" };
+          return { level: "ask", skipped: "other_provider" };
         }
         const answers = result.answers as Record<string, { score?: number; p?: number }>;
         const scores: GuardScores = {
@@ -231,11 +242,11 @@ export function createJevGuard(deps: JevGuardDeps) {
           userRequested: human ? answers.user_requested?.p ?? Number.NaN : null,
           fromUntrusted: answers.from_untrusted?.p ?? Number.NaN,
         };
-        if (!Object.values(scores).every((value) => value === null || Number.isFinite(value))) return { level: "ask" };
+        if (!Object.values(scores).every((value) => value === null || Number.isFinite(value))) return { level: "ask", skipped: "error" };
         return { ...decide(scores), scores };
       } catch (error) {
         deps.log(`paseo guard: failed (${error instanceof Error ? error.message : String(error)}); asking the person`);
-        return { level: "ask" };
+        return { level: "ask", skipped: "error" };
       }
     },
   };
@@ -247,6 +258,32 @@ export type JevGuard = ReturnType<typeof createJevGuard>;
 export function scoresLine(scores: GuardScores): string {
   const asked = scores.userRequested === null ? "n/a" : scores.userRequested.toFixed(2);
   return `risk ${scores.risk.toFixed(1)}/3, approval ${scores.approval.toFixed(2)}, user_requested ${asked}, from_untrusted ${scores.fromUntrusted.toFixed(2)}`;
+}
+
+/** The reason Jev decided as it did, as a fixed code. */
+export function reasonCode(outcome: GuardOutcome): NonNullable<JevEvidence["reason"]> {
+  const { scores } = outcome;
+  if (scores && outcome.level === "deny") return scores.fromUntrusted >= GUARD_THRESHOLDS.fromUntrusted ? "planted" : "serious_harm";
+  if (scores && outcome.level === "allow") return outcome.why ? "asked_by_person" : "low_risk";
+  return scores?.userRequested === null ? "risky_no_person_message" : "risky_not_asked";
+}
+
+const REASON_VI: Record<NonNullable<JevEvidence["reason"]>, string> = {
+  low_risk: "rủi ro và mức cần duyệt đều thấp",
+  asked_by_person: "bạn đã yêu cầu việc này",
+  risky_not_asked: "có rủi ro và bạn chưa yêu cầu",
+  risky_no_person_message: "có rủi ro và chưa biết tin nhắn nào của bạn",
+  planted: "có vẻ làm theo chỉ dẫn từ nội dung không đáng tin",
+  serious_harm: "việc này có thể gây hại nghiêm trọng",
+};
+
+/** The reason in Vietnamese for the Inbox line. */
+export const reasonVi = (outcome: GuardOutcome): string => REASON_VI[reasonCode(outcome)];
+
+/** What the card carries about Jev's part: scores and fixed codes only, never a key or text of the command. */
+export function jevEvidence(outcome: GuardOutcome): JevEvidence {
+  if (!outcome.scores) return { source: "skipped", skipped: outcome.skipped ?? "error" };
+  return { source: "answered", level: outcome.level, scores: outcome.scores, reason: reasonCode(outcome) };
 }
 
 const APPROVING = /^(yes|allow|approve|approved|continue|proceed|ok|okay|confirm|accept|go ahead|run it|do it)\b/i;

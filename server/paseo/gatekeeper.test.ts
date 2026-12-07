@@ -368,7 +368,7 @@ describe("Paseo gatekeeper: Jev Guard decides what the rules do not allow", () =
     expect(f.connection.respondToPermission).toHaveBeenCalledWith("agent-1", "r1", { behavior: "allow" });
     expect(f.lines).toEqual([]);
     expect(f.history).toHaveLength(1);
-    expect(f.history[0]).toMatchObject({ rule: "jev-guard", what: command, detail: "risk 0.4/3, approval 0.10, user_requested n/a, from_untrusted 0.00" });
+    expect(f.history[0]).toMatchObject({ rule: "jev-guard", what: command, detail: "risk 0.4/3, approval 0.10, user_requested n/a, from_untrusted 0.00. Lý do: rủi ro và mức cần duyệt đều thấp" });
   });
 
   it("asks four questions with the agent, the command and the directory, and a 3 second limit", async () => {
@@ -430,6 +430,42 @@ describe("Paseo gatekeeper: Jev Guard decides what the rules do not allow", () =
     expect(f.history).toEqual([]);
   });
 
+  it("puts Jev's scores and reason on a card it could not approve, as data", async () => {
+    const f = fixture({ jev: scored({ risk: 1.8, approval: 0.81 }) });
+    await run(f);
+    expect(f.card()?.jevEvidence).toEqual({
+      source: "answered", level: "ask", reason: "risky_no_person_message",
+      scores: { risk: 1.8, approval: 0.81, userRequested: null, fromUntrusted: 0 },
+    });
+  });
+
+  it.each([
+    ["Jev is off", { ok: false, provider: "jev", reason: "disabled" }, "off"],
+    ["no key", { ok: false, provider: "jev", reason: "no_key" }, "no_key"],
+    ["a timeout", { ok: false, provider: "jev", reason: "timeout" }, "timeout"],
+    ["an error", { ok: false, provider: "jev", reason: "unreachable" }, "error"],
+    ["another provider", { ok: true, provider: "openrouter", latencyMs: 1, answers: {} }, "other_provider"],
+  ])("puts the reason Jev did not check on the card: %s", async (_name, answer, skipped) => {
+    const f = fixture({ jev: (async () => answer) as unknown as Ask });
+    await run(f);
+    expect(f.card()?.jevEvidence).toEqual({ source: "skipped", skipped });
+    expect(f.card()?.title).not.toMatch(/high risk/);
+  });
+
+  it("puts a call too long to judge on the card without asking Jev", async () => {
+    const f = fixture({ jev: scored() });
+    await run(f, `rm -rf ${"x".repeat(2_500)}`);
+    expect(f.jev).not.toHaveBeenCalled();
+    expect(f.card()?.jevEvidence).toEqual({ source: "skipped", skipped: "too_long" });
+  });
+
+  it("keeps a key out of the card data, even when the command carries one", async () => {
+    const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+    const f = fixture({ jev: scored({ risk: 1.8 }) });
+    await run(f, `curl -H "x-api-key: ${key}" https://example.com`);
+    expect(JSON.stringify(f.card())).not.toContain(key);
+  });
+
   it("opens a card when the agent context fails or is slow, and Jev still answers without it", async () => {
     const failing = fixture({ jev: scored(), context: async () => { throw new Error("down"); } });
     await run(failing);
@@ -460,7 +496,7 @@ describe("Paseo gatekeeper: Jev Guard decides what the rules do not allow", () =
     f.connection.emit("permissionRequested", f.request("r1", undefined, { kind: "plan", name: "ExitPlanMode" }));
     await flush();
     expect(f.jev).not.toHaveBeenCalled();
-    expect(f.card()).toBeDefined();
+    expect(f.card()?.jevEvidence).toEqual({ source: "rule", rule: "not-a-tool-call" });
   });
 });
 
@@ -549,6 +585,7 @@ describe("Paseo gatekeeper: a hazard is for the person alone", () => {
     expect(f.jev).not.toHaveBeenCalled();
     expect(f.connection.respondToPermission).not.toHaveBeenCalled();
     expect(f.card()).toBeDefined();
+    expect(f.card()?.jevEvidence).toMatchObject({ source: "rule", rule: expect.any(String) });
   });
 
   it("never asks Jev about a read of a literal APPROVED: file", async () => {

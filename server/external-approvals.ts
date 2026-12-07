@@ -1,5 +1,6 @@
 // Approval cards for a request that did not come from a bot's turn: nothing here belongs to a running engine, so the
 // card's own owner settles it. The first answer wins, on this card or at the place the request came from.
+import type { JevEvidence } from "../shared/jev-evidence.ts";
 import { newId } from "./contracts.ts";
 import type { Message, Store } from "./store.ts";
 
@@ -19,6 +20,8 @@ export interface ExternalApproval {
   allowLabel?: string;
   /** One of the `choices` that answers nothing: it closes the card and leaves the question where it came from. */
   leave?: string;
+  /** Why the request reached the person, kept on the card as data. */
+  jevEvidence?: JevEvidence;
   /** Runs once, when a person answers the card. A rejection closes the card as unavailable. */
   onAnswer(decision: ExternalDecision, choice?: string): Promise<void> | void;
 }
@@ -80,8 +83,8 @@ export function createExternalApprovals(deps: { store: ExternalApprovalsStore; l
       role: "bot",
       kind: "options",
       card: approval.choices
-        ? { title: approval.title, subtitle: approval.subtitle, options: approval.choices, fixedOptions: true, requestId, requestType: "question" }
-        : { title: approval.title, subtitle: approval.subtitle, options: [approval.allowLabel ?? "Allow", "Deny"], requestId, requestType: "permission", tool: approval.tool },
+        ? { title: approval.title, subtitle: approval.subtitle, options: approval.choices, fixedOptions: true, requestId, requestType: "question", ...(approval.jevEvidence ? { jevEvidence: approval.jevEvidence } : {}) }
+        : { title: approval.title, subtitle: approval.subtitle, options: [approval.allowLabel ?? "Allow", "Deny"], requestId, requestType: "permission", tool: approval.tool, ...(approval.jevEvidence ? { jevEvidence: approval.jevEvidence } : {}) },
     });
     open.set(approval.key, {
       threadId: approval.threadId, messageId: message.id, requestId, onAnswer: approval.onAnswer, ...(approval.choices ? { choices: approval.choices } : {}), ...(approval.leave ? { leave: approval.leave } : {}),

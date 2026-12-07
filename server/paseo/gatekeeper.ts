@@ -5,7 +5,8 @@ import { buildNotification, type Notification } from "../notify.ts";
 import type { BotRecord, Store } from "../store.ts";
 import type { PaseoConnection, PaseoPermissionRequested } from "./connection.ts";
 import type { AutoApprovalHistory, PersonAnswer } from "./auto-approval.ts";
-import { approvingOption, createJevGuard, scoresLine, type AgentContext, type GuardOutcome } from "./jev-guard.ts";
+import type { JevEvidence } from "../../shared/jev-evidence.ts";
+import { approvingOption, createJevGuard, jevEvidence, reasonVi, scoresLine, type AgentContext, type GuardOutcome } from "./jev-guard.ts";
 import { classifyPermission, permissionTarget } from "./permission-rules.ts";
 import { APPROVE_ONCE, hookReadQuestion, hookReadShape, questionAnswer, readQuestions, type PaseoQuestion } from "./question-rules.ts";
 
@@ -112,7 +113,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
     return only.labels.every((choice) => choice.length <= MAX_CHOICE_CHARS && redactSecretsInText(choice) === choice) ? only : null;
   }
 
-  async function ask(event: PaseoPermissionRequested, key: string, highRisk?: string): Promise<void> {
+  async function ask(event: PaseoPermissionRequested, key: string, evidence?: JevEvidence, highRisk?: string): Promise<void> {
     const { agentId, request, agent } = event;
     const isQuestion = request.kind === "question";
     const questions = isQuestion ? readQuestions(request) : null;
@@ -131,6 +132,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
       title: `${isQuestion ? "A Paseo agent asks you a question" : "A Paseo agent needs your approval"}${highRisk ? " · Jev: high risk" : ""}`,
       subtitle: `${oneLine(`${label} · ${agent.cwd}`, 200)}\nHost: ${oneLine(deps.host.label(), 80)}\n${oneLine(what, SUBTITLE_CHARS)}${highRisk ? `\nJev: high risk, because ${highRisk}.` : ""}`,
       tool: request.name,
+      ...(evidence ? { jevEvidence: evidence } : {}),
       ...(isQuestion ? { choices: single ? single.labels : [ANSWER_IN_PASEO], ...(single ? {} : { leave: ANSWER_IN_PASEO }) } : {}),
       onAnswer: async (decision, choice) => {
         if (!isQuestion) {
@@ -186,6 +188,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
     if (stages.has(key)) return;
     stages.set(key, "deciding");
     let asked = false;
+    let evidence: JevEvidence | undefined;
     try {
       const target = permissionTarget(request);
       // The privacy hook asks before an agent reads a file; that one question is answered here, every other one is not.
@@ -203,7 +206,9 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
       let choice: string | null = null;
       let shown: string | undefined;
       // A refusal for a hidden hazard is for the person alone: no model is asked to overrule it.
-      if (!allowed && !("hazard" in decision && decision.hazard)) {
+      const hazard = "hazard" in decision && decision.hazard;
+      if (!allowed && hazard) evidence = { source: "rule", rule };
+      if (!allowed && !hazard) {
         // What the fixed rules did not allow goes to Jev Guard: a tool call, or a question with one plain yes option.
         const subject = guardSubject(event, target);
         if (subject) {
@@ -212,6 +217,9 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
           verdict = await guard.assess({ agentId, agentTitle: describe(event).label, tool: request.name, input: subject.input, cwd: agent.cwd, createdByAgent: Boolean(agent.labels?.[PARENT_AGENT_LABEL]) });
           allowed = verdict.level === "allow";
           rule = "jev-guard";
+          evidence = jevEvidence(verdict);
+        } else {
+          evidence = { source: "rule", rule: "not-a-tool-call" };
         }
       }
       if (stopped || stages.get(key) === "resolved") {
@@ -232,17 +240,17 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
         deps.log(`paseo gatekeeper: allowed request ${request.id} of agent ${agentId} (${rule})`);
         record(event, hookRead ? { kind: "file", filePath: hookRead.filePath } : target, rule, {
           ...(shown ? { shown } : {}),
-          ...(verdict?.scores ? { detail: scoresLine(verdict.scores) } : {}),
+          ...(verdict?.scores ? { detail: `${scoresLine(verdict.scores)}. Lý do: ${reasonVi(verdict)}` } : {}),
         });
         return;
       }
       asked = true;
-      await ask(event, key, verdict?.level === "deny" ? verdict.why ?? "the call could do serious harm" : undefined);
+      await ask(event, key, evidence, verdict?.level === "deny" ? verdict.why ?? "the call could do serious harm" : undefined);
     } catch (error) {
       deps.log(`paseo gatekeeper: request ${request.id} of agent ${agentId} failed: ${error instanceof Error ? error.message : String(error)}`);
       // A card that failed to open is logged above; only an allow the daemon refused still needs its card.
       if (stages.get(key) === "settled" && !asked && !stopped) {
-        await ask(event, key).catch((askError: unknown) => {
+        await ask(event, key, evidence).catch((askError: unknown) => {
           deps.log(`paseo gatekeeper: could not open a card for request ${request.id} of agent ${agentId}: ${askError instanceof Error ? askError.message : String(askError)}`);
         });
       }
