@@ -18,9 +18,11 @@ export function buildSpeechHelper() {
   // Universal, since the helper rides in both arm64 and x64 apps and bare `swiftc` builds host-arch only. macos12 = LSMinimumSystemVersion.
   const slices = ["arm64", "x86_64"].map((arch) => {
     const slice = `${speechHelperBinary}-${arch}`;
+    // Command Line Tools 27.2 (Swift 6.4.2) no longer ships the x86_64 libswiftCompatibility56; the helper uses no Swift feature that needs it.
+    const compat = arch === "x86_64" ? ["-runtime-compatibility-version", "none"] : [];
     execFileSync(
       "swiftc",
-      ["-O", "-target", `${arch}-apple-macos12`, path.join(resourcesDir, "speech-helper.swift"), "-o", slice],
+      ["-O", "-target", `${arch}-apple-macos12`, ...compat, path.join(resourcesDir, "speech-helper.swift"), "-o", slice],
       { stdio: "inherit", timeout: 120_000 },
     );
     return slice;
