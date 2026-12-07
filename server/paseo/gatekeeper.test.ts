@@ -413,7 +413,7 @@ describe("Paseo gatekeeper: Jev Guard decides what the rules do not allow", () =
     await run(f);
     expect(f.connection.respondToPermission).not.toHaveBeenCalled();
     expect(f.card()?.title).toMatch(/Jev: high risk/);
-    expect(f.card()?.subtitle).toMatch(/Jev: high risk, because/);
+    expect(f.card()?.subtitle).not.toMatch(/high risk/);
   });
 
   it.each([

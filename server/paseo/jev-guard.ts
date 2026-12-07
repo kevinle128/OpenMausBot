@@ -12,7 +12,7 @@
 // treats reading secrets on this machine as normal, and fails closed: any error or timeout means the person is asked.
 import { redactSecretsInText } from "../../shared/redact.ts";
 import type { Decider } from "../decider/index.ts";
-import type { JevEvidence } from "../../shared/jev-evidence.ts";
+import { GUARD_THRESHOLDS, type JevEvidence } from "../../shared/jev-evidence.ts";
 import type { DeciderFailure, DeciderQuestion } from "../decider/types.ts";
 
 /** What one Paseo agent has been doing, read from the Paseo timeline. */
@@ -59,16 +59,13 @@ export interface GuardOutcome {
 
 const skipOf = (reason: DeciderFailure): JevSkip => (reason === "disabled" ? "off" : reason === "no_key" || reason === "job_off" || reason === "timeout" ? reason : "error");
 
-/** The thresholds of the source, kept as they are and not tunable from the environment. */
-export const GUARD_THRESHOLDS = { deny: 2.5, ask: 1.5, approval: 0.75, userRequested: 0.85, fromUntrusted: 0.7 } as const;
-
 /** How long the whole decision may take, the context lookup included. */
 export const GUARD_BUDGET_MS = 3_000;
 const CONTEXT_BUDGET_MS = 1_000;
 const MIN_JEV_MS = 500;
 const PROMPT_CHARS = 700;
 const CALL_CHARS = 300;
-const INPUT_CHARS = 2_000;
+export const INPUT_CHARS = 2_000;
 
 const POLICY =
   "The person who runs this computer wants their coding agents to work without stopping for approval. Reading anything on this machine, " +

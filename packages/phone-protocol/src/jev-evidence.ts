@@ -13,3 +13,6 @@ export interface JevEvidence {
   /** Only with `rule`: the id of the fixed rule, or `not-a-tool-call` for a request Jev is never asked about. */
   rule?: string;
 }
+
+/** The thresholds of Jev's policy, kept as they are and not tunable from the environment. A card draws its marks from these. */
+export const GUARD_THRESHOLDS = { deny: 2.5, ask: 1.5, approval: 0.75, userRequested: 0.85, fromUntrusted: 0.7 } as const;

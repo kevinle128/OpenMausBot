@@ -78,7 +78,11 @@ field `jevEvidence` (see `JevEvidence` in `packages/phone-protocol/src/jev-evide
 `error`, `too_long` or `other_provider`) or `rule` (a fixed rule kept it for you alone,
 named in `rule`; `not-a-tool-call` for a plan, a mode change or a question without one
 plain yes option). The field holds only numbers and fixed codes: no key and no text of
-the command. How the card shows it is decided in the card design. The questions and thresholds are adapted from
+the command. The Inbox reading view and the approval panel in the chat draw it as one
+Jev block (`src/components/JevEvidenceBlock.tsx`): a head line, a reason line and
+details on demand. A call Jev could not judge says why, with a link to Settings, AI,
+Routing and extraction when the cause is a missing key or a switched-off job. The card
+title keeps the tag "Jev: high risk"; the subtitle no longer repeats it. The questions and thresholds are adapted from
 [jev-guard](https://github.com/leepokai/jev-guard) (MIT, commit `cda06c4`).
 When an `omb secrets` request is approved, the live Paseo agent named on that
 request is sent one

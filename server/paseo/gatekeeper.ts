@@ -113,7 +113,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
     return only.labels.every((choice) => choice.length <= MAX_CHOICE_CHARS && redactSecretsInText(choice) === choice) ? only : null;
   }
 
-  async function ask(event: PaseoPermissionRequested, key: string, evidence?: JevEvidence, highRisk?: string): Promise<void> {
+  async function ask(event: PaseoPermissionRequested, key: string, evidence?: JevEvidence, highRisk?: boolean): Promise<void> {
     const { agentId, request, agent } = event;
     const isQuestion = request.kind === "question";
     const questions = isQuestion ? readQuestions(request) : null;
@@ -130,7 +130,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
       key,
       threadId: bot.threadId,
       title: `${isQuestion ? "A Paseo agent asks you a question" : "A Paseo agent needs your approval"}${highRisk ? " · Jev: high risk" : ""}`,
-      subtitle: `${oneLine(`${label} · ${agent.cwd}`, 200)}\nHost: ${oneLine(deps.host.label(), 80)}\n${oneLine(what, SUBTITLE_CHARS)}${highRisk ? `\nJev: high risk, because ${highRisk}.` : ""}`,
+      subtitle: `${oneLine(`${label} · ${agent.cwd}`, 200)}\nHost: ${oneLine(deps.host.label(), 80)}\n${oneLine(what, SUBTITLE_CHARS)}`,
       tool: request.name,
       ...(evidence ? { jevEvidence: evidence } : {}),
       ...(isQuestion ? { choices: single ? single.labels : [ANSWER_IN_PASEO], ...(single ? {} : { leave: ANSWER_IN_PASEO }) } : {}),
@@ -245,7 +245,7 @@ export function startPaseoGatekeeper(deps: PaseoGatekeeperDeps): (closeCardsAs?:
         return;
       }
       asked = true;
-      await ask(event, key, evidence, verdict?.level === "deny" ? verdict.why ?? "the call could do serious harm" : undefined);
+      await ask(event, key, evidence, verdict?.level === "deny");
     } catch (error) {
       deps.log(`paseo gatekeeper: request ${request.id} of agent ${agentId} failed: ${error instanceof Error ? error.message : String(error)}`);
       // A card that failed to open is logged above; only an allow the daemon refused still needs its card.

@@ -4,6 +4,7 @@ import { t } from "@/lib/i18n";
 import { readInboxLine } from "@/state/inbox";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { InboxSender } from "../InboxLine";
+import { JevEvidenceBlock } from "../JevEvidenceBlock";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "../SidebarPopoverMenu";
 import { threadUpdatedLabel } from "../SidebarThreadRow";
 import { accessRequestWords } from "../bot-access/access-card";
@@ -95,6 +96,7 @@ export function InboxReading({ view, row, now, position, onStep }: {
               {said.map((message) => <ChatMarkdown key={message.id} text={message.text!} />)}
               {words && <ChatMarkdown text={words} />}
             </div>
+            {row.card?.jevEvidence && <JevEvidenceBlock evidence={row.card.jevEvidence} />}
           </div>
         </section>
         {row.answers?.map((given) => (
