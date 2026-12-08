@@ -7593,7 +7593,6 @@
   "botAccess.toolGroups.imagesHint": "生成图片",
   "botAccess.toolGroups.email": "邮件",
   "botAccess.toolGroups.emailHint": "读取和发送已连接邮箱中的邮件",
-  "botAccess.toolGroups.elsewhere": "记忆、浏览器、已连接应用和调研各有自己的开关。",
   "botAccess.tools.mode": "可用工具",
   "botAccess.tools.custom": "自定义选择",
   "botAccess.tools.onlyListed": "仅允许列出的工具",

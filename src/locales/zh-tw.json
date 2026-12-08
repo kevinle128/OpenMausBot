@@ -12023,7 +12023,6 @@
   "botAccess.toolGroups.imagesHint": "生成圖片",
   "botAccess.toolGroups.email": "電子郵件",
   "botAccess.toolGroups.emailHint": "讀取與寄送已連線信箱中的郵件",
-  "botAccess.toolGroups.elsewhere": "記憶、瀏覽器、已連線應用程式與研究功能皆有獨立的開關。",
   "botAccess.browser.disabledInSettings": "內建瀏覽器已在「設定 → 桌面與瀏覽器」中關閉。",
   "botAccess.cloud.serverPick": "選擇此機器人的伺服器",
   "botAccess.cloud.serverPickHint": "選擇一個命名伺服器，或輸入另一個 SSH 別名。",

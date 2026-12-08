@@ -7748,7 +7748,6 @@
   "botAccess.toolGroups.imagesHint": "画像を作成する",
   "botAccess.toolGroups.email": "メール",
   "botAccess.toolGroups.emailHint": "接続したメールボックスでメールを読んだり送信したりする",
-  "botAccess.toolGroups.elsewhere": "メモリー、ブラウザー、接続済みのアプリ、リサーチには、それぞれ専用のスイッチがあります。",
   "botAccess.tools.mode": "利用可能なツール",
   "botAccess.tools.custom": "カスタム選択",
   "botAccess.tools.onlyListed": "記載されたツールのみ許可",

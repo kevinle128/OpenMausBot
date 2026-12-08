@@ -2,7 +2,7 @@
 // one, for an owner or admin. A Team Cloud member sees and deletes only the secrets of their own; an admin, only the
 // team's and their own.
 import { parseAllowedHosts } from "../../shared/host-name.ts";
-import { SECRET_VALUE_MAX_BYTES, VAULT_SECRET_NAME_MAX, type LinkedSecret, type SecretProfile } from "../../shared/vault.ts";
+import { VAULT_SECRET_NAME_MAX, type LinkedSecret, type SecretProfile } from "../../shared/vault.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import type { McpKeys } from "../vault/mcp-keys.ts";
 import { VAULT_VALUE_BODY_MAX_BYTES, VAULT_VALUE_MAX_BYTES } from "../vault/value-limits.ts";

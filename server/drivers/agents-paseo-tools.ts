@@ -18,7 +18,7 @@ export async function callPaseoTool(name: string, args: Json, context: ToolCallC
 const host = { type: "string", minLength: 1, maxLength: 200, description: "The host's label or id, from list_hosts." };
 const agentId = { type: "string", minLength: 1, maxLength: 200, description: "The agentId create_agent gave." };
 const line = (max: number, description: string) => ({ type: "string", minLength: 1, maxLength: max, description });
-const object = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", additionalProperties: false, properties, required });
+const object = (properties: Record<string, { type: string; [key: string]: unknown }>, required: string[]) => ({ type: "object", additionalProperties: false, properties, required });
 
 export const PASEO_TOOL_DEFINITIONS = [
   {

@@ -7587,7 +7587,6 @@
   "botAccess.toolGroups.imagesHint": "Membuat gambar",
   "botAccess.toolGroups.email": "Email",
   "botAccess.toolGroups.emailHint": "Membaca dan mengirim email dari kotak surat yang terhubung",
-  "botAccess.toolGroups.elsewhere": "Memori, Browser, Aplikasi terhubung, dan Riset memiliki tombolnya sendiri.",
   "botAccess.tools.mode": "Alat yang tersedia",
   "botAccess.tools.custom": "Pilihan kustom",
   "botAccess.tools.onlyListed": "Hanya izinkan alat yang tercantum",

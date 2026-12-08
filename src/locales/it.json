@@ -7612,7 +7612,6 @@
   "botAccess.toolGroups.imagesHint": "Crea immagini",
   "botAccess.toolGroups.email": "E-mail",
   "botAccess.toolGroups.emailHint": "Leggi e invia e-mail dalla casella di posta collegata",
-  "botAccess.toolGroups.elsewhere": "Memoria, Browser, App connesse e Ricerca hanno i propri interruttori.",
   "botAccess.tools.mode": "Strumenti disponibili",
   "botAccess.tools.custom": "Selezione personalizzata",
   "botAccess.tools.onlyListed": "Consenti solo gli strumenti in elenco",
