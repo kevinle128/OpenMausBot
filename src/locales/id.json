@@ -13156,5 +13156,6 @@
   "places.health.offline": "Offline",
   "places.health.offlineSeen": "Offline · terakhir terlihat {when}",
   "places.health.signedOut": "Sudah keluar. Buka {name} untuk masuk lagi.",
-  "places.health.outdated": "Perlu pembaruan agar bot-botnya tampil di sini. Buka Perangkat untuk memperbarui {name}."
+  "places.health.outdated": "Perlu pembaruan agar bot-botnya tampil di sini. Buka Perangkat untuk memperbarui {name}.",
+  "settings.vault.skill.open": "Pasang skill untuk harness"
 }

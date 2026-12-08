@@ -2476,5 +2476,6 @@
   "together.inPlace.panelAt": "تنظیمات، فایل‌ها، رایانه و هر چیز دیگرِ {name} به‌جز این گفتگو در صفحهٔ خودِ {place} است.",
   "serverError.place.unsupportedAt": "این کار در صفحهٔ خودِ {place} انجام می‌شود. آن را از منوی ربات باز کنید.",
   "serverError.place.offlineAt": "در حال حاضر نمی‌توان به {place} دسترسی پیدا کرد. چند لحظهٔ دیگر دوباره امتحان کنید.",
-  "serverError.place.signInAt": "این رایانه به {place} وارد نشده است. یک بار صفحهٔ {place} را باز کنید، سپس دوباره امتحان کنید."
+  "serverError.place.signInAt": "این رایانه به {place} وارد نشده است. یک بار صفحهٔ {place} را باز کنید، سپس دوباره امتحان کنید.",
+  "settings.vault.skill.open": "نصب مهارت برای harnessها"
 }
