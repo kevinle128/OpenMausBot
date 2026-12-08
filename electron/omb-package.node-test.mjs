@@ -10,7 +10,7 @@ test("the server bundle step puts omb.mjs where the packaged app and the server 
   const builder = readFileSync(new URL("../electron-builder.yml", import.meta.url), "utf8");
   assert.ok(builder.includes("  - from: dist-server\n    to: server\n"));
   const bundle = readFileSync(new URL("../scripts/bundle-server.mjs", import.meta.url), "utf8");
-  assert.ok(bundle.includes('copyFileSync(join(root, "bin", "omb.mjs"), join(root, "dist-server", "bin", "omb.mjs"))'));
+  assert.ok(bundle.includes('copyFileSync(join(root, "bin", "omb.mjs"), join(outdir, "bin", "omb.mjs"))'));
   const loaded = [];
   const handlers = new Map();
   installOmbSkill({
