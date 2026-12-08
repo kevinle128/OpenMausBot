@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { connectorCallsIn, isOutboundTool, isReadOnlyTool, normalizeOutboundPolicy, outboundCallsIn, trimOutboundPolicy } from "./outbound.ts";
+import { connectorCallsIn, effectiveOutboundPolicy, effectiveToolName, isOutboundTool, isReadOnlyTool, normalizeOutboundPolicy, outboundCallsIn, trimOutboundPolicy } from "./outbound.ts";
 
 describe("isOutboundTool", () => {
   it("flags tools that send, reply, post, publish, invite, share, or move money", () => {
@@ -91,6 +91,8 @@ describe("isReadOnlyTool", () => {
       "mcp__linear__get_issue",
       "GMAIL_SEARCH_MESSAGES",
       "mcp__agents__check_app_hosting",
+      "_1PASSWORD_GET_ITEM",
+      "_1PASSWORD_LIST_ITEMS",
     ]) expect(isReadOnlyTool(name), name).toBe(true);
 
     for (const name of [
@@ -99,6 +101,7 @@ describe("isReadOnlyTool", () => {
       "mcp__linear__create_comment",
       "mcp__computer__click",
       "Bash",
+      "_1PASSWORD_CREATE_ITEM",
     ]) expect(isReadOnlyTool(name), name).toBe(false);
   });
 });
@@ -121,6 +124,18 @@ describe("normalizeOutboundPolicy", () => {
     expect(normalizeOutboundPolicy({ dailyCap: 10 })).toBeNull();
     expect(normalizeOutboundPolicy("allow")).toBeNull();
     expect(normalizeOutboundPolicy(null)).toBeNull();
+  });
+});
+
+describe("effectiveOutboundPolicy", () => {
+  it("sends without asking at Full access when the bot has no rule of its own", () => {
+    expect(effectiveOutboundPolicy(undefined, true)).toEqual({ policy: "allow" });
+    expect(effectiveOutboundPolicy(undefined, false)).toEqual({ policy: "ask" });
+  });
+
+  it("keeps a stored rule at every level", () => {
+    expect(effectiveOutboundPolicy({ policy: "ask" }, true)).toEqual({ policy: "ask" });
+    expect(effectiveOutboundPolicy({ policy: "allow" }, false)).toEqual({ policy: "allow" });
   });
 });
 
@@ -194,5 +209,17 @@ describe("outboundCallsIn", () => {
     expect(sends.map((call) => call.slug)).toEqual(["GMAIL_SEND_EMAIL"]);
     expect(outboundCallsIn("GMAIL_FETCH_EMAILS", {})).toEqual([]);
     expect(isOutboundTool("COMPOSIO_PROXY_EXECUTE")).toBe(true);
+  });
+  it("resolves generic ACP tool placeholders from Run mcp_* summaries", () => {
+    expect(effectiveToolName("other", "Run mcp_composio_GMAIL_SEND_EMAIL")).toBe("mcp_composio_GMAIL_SEND_EMAIL");
+    expect(effectiveToolName("bash", "Run mcp_composio_GMAIL_SEND_EMAIL")).toBe("bash");
+    expect(isOutboundTool("other", "Run mcp_composio_GMAIL_SEND_EMAIL")).toBe(true);
+    expect(isOutboundTool("other", "Run mcp_composio_COMPOSIO_PROXY_EXECUTE")).toBe(true);
+    expect(isOutboundTool("other", "Run mcp_telnyx_invoke_api_endpoint")).toBe(true);
+    expect(isOutboundTool("other", "Run mcp_telnyx_list_numbers")).toBe(false);
+    expect(isReadOnlyTool("mcp_composio_REDDIT_GET_POST")).toBe(true);
+    expect(isReadOnlyTool("mcp_composio_GOOGLECALENDAR_EVENTS_LIST")).toBe(true);
+    expect(isOutboundTool("other", "Run mcp_composio_REDDIT_GET_POST")).toBe(false);
+    expect(isOutboundTool("other", "Run mcp_computer_click")).toBe(false);
   });
 });

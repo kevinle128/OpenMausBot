@@ -12,7 +12,8 @@ import { redactSecretsInText } from "./redact.ts";
 import { normalizeCronSchedule } from "./routine-schedule.ts";
 import { isToolGroup } from "./tool-groups.ts";
 import { MAUS_COLOR_NAMES } from "./wire.ts";
-import { isSkillName, parseSkillMd, scanSkillText, SKILL_FILE_MAX_BYTES } from "./skill-md.ts";
+import { readWeekdays } from "./package-weekdays.ts";
+import { formatSkillScanWarning, isSkillName, parseSkillMd, scanSkillText, SKILL_FILE_MAX_BYTES } from "./skill-md.ts";
 import { skillFilesSchema } from "./skill-files.ts";
 
 export const PACKAGE_FORMAT = "openmaus.package";
@@ -120,7 +121,7 @@ export const packageRoutineScheduleSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("daily"),
     time: requiredText(5).regex(CLOCK_TIME, { message: "must use HH:MM" }),
-    weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    weekdays: z.preprocess(readWeekdays, z.array(z.number().int().min(0).max(6)).min(1).max(7)),
   }),
   z.object({
     type: z.literal("interval"),
@@ -166,7 +167,7 @@ const playbookSchema = z.object({
 });
 const requirementsSchema = z.object({
   apps: z.array(z.object({
-    slug: key,
+    slug: requiredText(64).regex(/^(?!__proto__$)[a-z0-9_][a-z0-9_-]*$/, { message: "may only contain lowercase letters, numbers, - and _" }),
     label: requiredText(100),
     reason: requiredText(240),
     optional: z.boolean().optional(),
@@ -944,7 +945,7 @@ export function redactPackageSecrets(document: PackageDocument): { document: Pac
 export function packageScanFindings(document: PackageDocument): Array<{ part: string; warning: string }> {
   const findings: Array<{ part: string; warning: string }> = [];
   visitText(document, (part, value) => {
-    for (const warning of scanSkillText(value)) findings.push({ part, warning });
+    for (const code of scanSkillText(value)) findings.push({ part, warning: formatSkillScanWarning(code) });
   });
   return findings;
 }

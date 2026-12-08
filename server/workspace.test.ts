@@ -372,6 +372,16 @@ describe("workspace", () => {
     expect(withinBudget(readMemoryFile(BOT).text)).toBe(true);
   });
 
+  it("names the undated lines that stayed when a write had to move dated entries", () => {
+    const now = new Date(2026, 9, 3, 12);
+    const hand = Array.from({ length: MEMORY_MAX_LINES - 2 }, (_, i) => `- old run note ${i}`);
+    writeMemoryFile(BOT, `# Memory\n${hand.join("\n")}\n- 2026-10-01 · current fact\n`);
+    const saved = updateMemory(BOT, { action: "append", text: "newest fact" }, { now });
+    expect(saved).toMatchObject({ ok: true, truncated: false, moved: ["- 2026-10-01 · current fact"], undated: hand });
+    writeMemoryFile(BOT, "# Memory\n- 2026-10-01 · current fact\n");
+    expect(updateMemory(BOT, { action: "append", text: "room left" }, { now })).not.toHaveProperty("undated");
+  });
+
   it("saves the entry even when hand-written lines alone fill what loads, and says so", () => {
     const now = new Date(2026, 9, 3, 12);
     const hand = Array.from({ length: MEMORY_MAX_LINES }, (_, i) => `- note ${i}`);
@@ -383,6 +393,21 @@ describe("workspace", () => {
     writeMemoryFile(BOT, `${[...dated, ...hand].join("\n")}\n`);
     expect(updateMemory(BOT, { action: "append", text: "also saved" }, { now })).toMatchObject({ ok: true, truncated: true, moved: [] });
     expect(readMemoryFile(BOT).text.startsWith(`${dated.join("\n")}\n`)).toBe(true);
+    expect(archive()).toBe("");
+  });
+
+  it.each(["\n", "\r\n"])("keeps a newly appended %j code block when the remaining space is too small", (newline) => {
+    const now = new Date(2026, 9, 3, 12);
+    const hand = Array.from({ length: MEMORY_MAX_LINES - 1 }, (_, i) => `- project note ${i}`).join("\n") + "\n";
+    writeMemoryFile(BOT, hand);
+    const text = ["Deploy command:", "```sh", "pnpm deploy --prod", "```"].join(newline);
+    expect(updateMemory(BOT, { action: "append", text }, { now }))
+      .toMatchObject({ ok: true, truncated: true, moved: [] });
+    const saved = readMemoryFile(BOT).text;
+    expect(saved.startsWith(hand)).toBe(true);
+    expect(saved).toContain("- 2026-10-03 · Deploy command:");
+    expect(saved).toContain("  pnpm deploy --prod");
+    expect(memoryLineCount(saved)).toBe(MEMORY_MAX_LINES + 3);
     expect(archive()).toBe("");
   });
 
@@ -500,6 +525,14 @@ describe("workspace", () => {
     }
     expect(updateMemory(BOT, { action: "remove", oldText: "unique fact" })).toMatchObject({ ok: true });
     expect(readMemoryFile(BOT).text).toBe("Keep this .");
+  });
+
+  it("removes a hand-written bullet whose whole text is named, never leaving an empty bullet behind", () => {
+    writeMemoryFile(BOT, "# Notes\n- Old run log: Oct 3 done\n* Second fact\n2. Third fact\n- Keep this one\n");
+    for (const oldText of ["Old run log: Oct 3 done", "Second fact", "Third fact"]) {
+      expect(updateMemory(BOT, { action: "remove", oldText })).toMatchObject({ ok: true });
+    }
+    expect(readMemoryFile(BOT).text).toBe("# Notes\n- Keep this one\n");
   });
 
   it("redacts secrets on every server-side memory write, tool and editor alike", () => {
@@ -647,8 +680,9 @@ describe("workspace", () => {
     for (const prompt of [memorySystemPrompt(BOT), memorySystemPrompt(BOT, { managedWrites: true })]) {
       expect(prompt).toContain("MEMORY.md is for facts that hold in every session");
       expect(prompt).toContain("Write each one as a plain statement of fact, never as an instruction to yourself (an imperative is read back as a directive next session).");
-      expect(prompt).toContain("A procedure for one kind of task belongs in a memory/<topic>.md file or a skill");
-      expect(prompt).toContain("anything stale within a week stays in the conversation.");
+      expect(prompt).toContain("MEMORY.md is for facts that hold in every session (who the person is, preferences that apply to every task, standing decisions)");
+      expect(prompt).toContain("How to do one kind of task (its format, order, required fields or steps, and corrections of that output) belongs in that task's skill when you can write skills, never also here; without skill tools, in a memory/<topic>.md file.");
+      expect(prompt).toContain("Anything stale within a week stays in the conversation.");
       expect(prompt).toContain("When a fact applies only from a date, or stops applying on one, say so in the entry");
       expect(prompt).toContain("gets that day as its until date");
       expect(prompt).toContain(`pointers to files in ${JSON.stringify(join(workspaceDir(BOT), "memory"))}`);

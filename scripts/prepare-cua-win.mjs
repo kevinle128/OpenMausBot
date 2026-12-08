@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
+import { probeCuaVersion, windowsRunnerFacts } from "./cua-binary-version.mjs";
 import { createBackgroundExecutable } from "./cua-windows-background.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("prepare-cua-win requires Windows x64");
@@ -21,9 +22,9 @@ const sdkPackage = JSON.parse(await readFile(join(sdkRoot, "package.json"), "utf
 const expectedVersion = String(sdkPackage.version);
 
 const release = {
-  version: "0.45.4",
-  file: "cua-driver-rs-0.45.4-windows-x86_64-binary.zip",
-  sha256: "949927b4cb0519c6fb1377878d67d79a8d6fae7bc56cbed17c7aa26448d82cb5",
+  version: "0.63.3",
+  file: "cua-driver-rs-0.63.3-windows-x86_64-binary.zip",
+  sha256: "8396507389f65ba446cf49a7680e6019b05cd8f39463711ce3b411664e1fb150",
 };
 
 if (expectedVersion !== release.version) {
@@ -32,26 +33,13 @@ if (expectedVersion !== release.version) {
   );
 }
 
-// The first start of a newly written executable can wait for an antivirus scan, so the probe allows 30 s. It reads the
-// version from stdout or stderr, and it logs why a probe gave no version, so a failed check names its cause.
-async function binaryVersion(candidate) {
-  if (!candidate || !existsSync(candidate)) return null;
-  const versionOf = (text) => String(text ?? "").match(/cua-driver\s+([\d.]+)/)?.[1] ?? null;
-  try {
-    const { stdout, stderr } = await run(candidate, ["--version"], { timeout: 30_000, windowsHide: true });
-    const version = versionOf(stdout) ?? versionOf(stderr);
-    if (!version) console.warn(`cua-driver --version gave no version: stdout ${JSON.stringify(String(stdout).slice(0, 200))}, stderr ${JSON.stringify(String(stderr).slice(0, 200))}`);
-    return version;
-  } catch (error) {
-    console.warn(`cua-driver --version failed: code ${error?.code ?? "?"}, signal ${error?.signal ?? "none"}, killed ${Boolean(error?.killed)}, stdout ${JSON.stringify(String(error?.stdout ?? "").slice(0, 200))}, stderr ${JSON.stringify(String(error?.stderr ?? "").slice(0, 300))}`);
-    return null;
-  }
-}
+/** What the executable says, or why it says nothing (`why`), in the words of the failure itself. */
+const reported = ({ version, why }) => (version ? `it reports ${version}` : why);
 
 async function officialBinary() {
   const cache = join(root, "node_modules", ".cache", "openmausbot", `cua-driver-${release.version}-win`);
   const cachedBinary = join(cache, "cua-driver.exe");
-  if ((await binaryVersion(cachedBinary)) === expectedVersion) return cachedBinary;
+  if (existsSync(cachedBinary) && (await probeCuaVersion(cachedBinary, { attempts: 1 })).version === expectedVersion) return cachedBinary;
 
   await rm(cache, { recursive: true, force: true });
   await mkdir(cache, { recursive: true });
@@ -69,30 +57,33 @@ async function officialBinary() {
   }
   const archive = join(cache, release.file);
   await writeFile(archive, bytes);
-  // Windows' own bsdtar reads zip files. PowerShell's Expand-Archive on the runner image of 2026-11-16 expanded nothing
-  // and reported no error.
+  // Windows' own bsdtar reads zip archives, and says so when it cannot. PowerShell's Expand-Archive, run from here,
+  // exited 0 on the windows-2025 runner image of 2026-11-16 while extracting nothing; the Git tar first on a runner's
+  // PATH cannot read zip, hence the full path.
   const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
-  await run(tar, ["-xf", archive, "-C", cache], { timeout: 60_000, windowsHide: true });
-  if (!existsSync(cachedBinary)) {
-    const listed = (await readdir(cache).catch(() => [])).join(", ") || "nothing";
-    const threats = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "Get-MpThreatDetection | Select-Object -Last 5 | ForEach-Object { \"$($_.InitialDetectionTime) $($_.Resources -join ';') $($_.ActionSuccess)\" }"],
-    { timeout: 30_000, windowsHide: true }).then(({ stdout }) => stdout.trim() || "none", (error) => `not readable (${error?.code ?? "error"})`);
-    throw new Error(`cua-driver.exe is missing after the archive was expanded; the folder holds: ${listed}. Recent Defender detections: ${threats}`);
+  try {
+    await run(tar, ["-xf", archive, "-C", cache], { timeout: 120_000, windowsHide: true });
+  } catch (error) {
+    console.error(windowsRunnerFacts(cache));
+    throw new Error(`extracting ${release.file} with ${tar} failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if ((await binaryVersion(cachedBinary)) !== expectedVersion) {
-    throw new Error(`downloaded CUA Driver does not report version ${expectedVersion}`);
+  if (!existsSync(cachedBinary)) {
+    console.error(windowsRunnerFacts(cache));
+    throw new Error(`extracting ${release.file} with ${tar} exited 0 but left no cua-driver.exe in ${cache}`);
+  }
+  const probe = await probeCuaVersion(cachedBinary);
+  if (probe.version !== expectedVersion) {
+    console.error(windowsRunnerFacts(cache));
+    throw new Error(`downloaded CUA Driver passed its sha256 check but did not report version ${expectedVersion}: ${reported(probe)}`);
   }
   return cachedBinary;
 }
 
 let binary;
 if (process.env.CUA_DRIVER_PATH) {
-  const suppliedVersion = await binaryVersion(process.env.CUA_DRIVER_PATH);
-  if (suppliedVersion !== expectedVersion) {
-    throw new Error(
-      `CUA_DRIVER_PATH must point to cua-driver ${expectedVersion}; found ${suppliedVersion ?? "an unreadable binary"}`,
-    );
+  const supplied = await probeCuaVersion(process.env.CUA_DRIVER_PATH);
+  if (supplied.version !== expectedVersion) {
+    throw new Error(`CUA_DRIVER_PATH must point to cua-driver ${expectedVersion}; ${reported(supplied)}`);
   }
   binary = process.env.CUA_DRIVER_PATH;
 } else {
@@ -110,8 +101,9 @@ if (process.env.CUA_DRIVER_PATH) {
   }
 }
 
-if ((await binaryVersion(binary)) !== expectedVersion) {
-  throw new Error(`CUA executable must match SDK ${expectedVersion}`);
+const staged = await probeCuaVersion(binary);
+if (staged.version !== expectedVersion) {
+  throw new Error(`CUA executable must match SDK ${expectedVersion}: ${reported(staged)}`);
 }
 const details = await stat(binary);
 if (!details.isFile()) {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, type ConfigStatus } from "@/state/store";
 import { builtInBrowserEnabled, showToolCallsEnabled, skillAuthoringEnabled } from "@/lib/feature-flags";
 import { localeChoices } from "@/locales";
 import { activeLocale, activePackComplete, t } from "@/lib/i18n";
@@ -18,11 +18,11 @@ import { setShowThreads, useShowThreadsChoice } from "@/lib/thread-preferences";
 import { setAdvancedMode, useAdvancedMode } from "@/lib/interface-mode";
 import { SIMPLE_ONLY } from "@/lib/simple-only";
 import { setPinnedCircles, setUniversalPins, usePinnedCircles, useUniversalPins } from "@/lib/sidebar-preferences";
-import { setShowRunCard, useShowRunCard } from "@/lib/run-card-preferences";
 import { parseSendKey, SEND_KEYS, sendKeyLabel, setSendKey, useSendKey } from "@/lib/send-key";
 import { alternateSendLabel, parseFollowUpDefault, setFollowUpDefault, useFollowUpDefault } from "@/lib/follow-up";
 import { effectiveLanguage, setLanguageChoice, useLanguageChoice } from "@/lib/language-preference";
 import { Select } from "./Select";
+import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
 
 export function UpdatesRow({ title = t("settings.updates.title") }: { title?: string }) {
   const s = useUpdaterState();
@@ -82,8 +82,20 @@ export function UpdatesRow({ title = t("settings.updates.title") }: { title?: st
   );
 }
 
+export function AutoUpdatesRow() {
+  const s = useUpdaterState();
+  const setAutomatic = window.ogb?.updater?.setAutomatic;
+  if (!s || !setAutomatic) return null;
+  const on = s.automatic !== false;
+  return (
+    <SettingRow title={t("settings.updates.automatic")} subtitle={t("settings.updates.automaticShort")}>
+      <Switch checked={on} aria-label={t("settings.updates.automatic")} onClick={() => void setAutomatic(!on)} />
+    </SettingRow>
+  );
+}
+
 function useNewBotEffort() {
-  const { state, dispatch } = useStore();
+  const state = useStoreSelector((s) => ({ config: s.config }), sameFields), dispatch = useStoreDispatch();
   const current = state.config?.newBots?.effort ?? "";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -155,7 +167,7 @@ export function NewBotDefaultsRow({ onEdit }: { onEdit: () => void }) {
 }
 
 function ReplayAppTourButton({ label = t("settings.welcome.appTour") }: { label?: string }) {
-  const { state, dispatch } = useStore();
+  const state = useStoreSelector((s) => ({ config: s.config }), sameFields), dispatch = useStoreDispatch();
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   return (
@@ -189,23 +201,20 @@ function ReplayAppTourButton({ label = t("settings.welcome.appTour") }: { label?
   );
 }
 
-/** The two tours, one row each, each with its one Replay. */
+/** The app tour's row, with its one Replay. */
 export function ReplayTourRow() {
-  const { state, dispatch } = useStore();
-  // A team member's app has no tours of its own to replay.
-  if (state.config?.team) return null;
-  return <>
+  const team = useStoreSelector((s) => Boolean(s.config?.team));
+  // A team member's app has no tour of its own to replay.
+  if (team) return null;
+  return (
     <SettingRow title={t("settings.welcome.appTour")} subtitle={t("settings.welcome.appTourLine")}>
       <ReplayAppTourButton label={t("settings.welcome.replayShort")} />
     </SettingRow>
-    <SettingRow title={t("settings.welcome.replay")} subtitle={t("settings.welcome.subtitleShort")}>
-      <button type="button" onClick={() => dispatch({ type: "toggleWelcome", open: true })} className="ui-button">{t("settings.welcome.replayShort")}</button>
-    </SettingRow>
-  </>;
+  );
 }
 
 export function LanguageRow({ simple = false }: { simple?: boolean }) {
-  const { state } = useStore();
+  const state = useStoreSelector((s) => ({ config: s.config }), sameFields);
   const current = effectiveLanguage(useLanguageChoice(), state.config?.language);
 
   return (
@@ -318,19 +327,6 @@ export function PinnedCirclesRow() {
   );
 }
 
-export function RunCardRow() {
-  const enabled = useShowRunCard();
-  return (
-    <SettingRow title={t("settings.runCard.rowTitle")} subtitle={t("settings.runCard.line")}>
-      <Switch
-        checked={enabled}
-        aria-label={t("settings.runCard.show")}
-        onClick={() => setShowRunCard(!enabled)}
-      />
-    </SettingRow>
-  );
-}
-
 export function UniversalPinsRow() {
   const enabled = useUniversalPins();
   return (
@@ -345,7 +341,7 @@ export function UniversalPinsRow() {
 }
 
 export function ToolCallsRow() {
-  const { state, dispatch } = useStore();
+  const state = useStoreSelector((s) => ({ config: s.config }), sameFields), dispatch = useStoreDispatch();
   const enabled = showToolCallsEnabled(state.config);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -385,7 +381,7 @@ export function ToolCallsRow() {
 }
 
 export function ExperimentalFeaturesRow() {
-  const { state, dispatch } = useStore();
+  const state = useStoreSelector((s) => ({ config: s.config }), sameFields), dispatch = useStoreDispatch();
   const skillAuthoring = skillAuthoringEnabled(state.config);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -428,7 +424,7 @@ export function ExperimentalFeaturesRow() {
 }
 
 export function BrowserProfilesRow() {
-  const { state } = useStore();
+  const state = useStoreSelector((s) => ({ config: s.config }), sameFields);
   const profiles = state.config?.browserProfiles ?? [];
   if (!builtInBrowserEnabled(state.config) && profiles.length === 0) return null;
   // The manager draws its own section, with Add as the section's action.
