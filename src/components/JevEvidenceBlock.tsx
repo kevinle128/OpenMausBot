@@ -2,7 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { ChevronDown, CircleHelp, Lock, Shield, ShieldAlert, TriangleAlert, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { useStore } from "@/state/store";
+import { useStoreDispatch } from "@/state/store-select";
 import { GUARD_THRESHOLDS as LIMIT, type JevEvidence } from "../../shared/jev-evidence";
 
 type Scores = NonNullable<JevEvidence["scores"]>;
@@ -125,7 +125,7 @@ function lookOf(evidence: JevEvidence): Look {
 
 /** What Jev, or a fixed rule, made of a Paseo request: one head line, one reason line, and the scores or the cause behind a toggle. */
 export function JevEvidenceBlock({ evidence }: { evidence: JevEvidence }) {
-  const { dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const { tone, Icon, label, detail, why, settings, details } = lookOf(evidence);
