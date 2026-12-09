@@ -258,7 +258,7 @@ it("the server the person made their home gets the update bridge and its channel
   rule.context.desktopRemoteAccess = false;
   const choosing = bridgeFor(MINI, { rule });
   await expect(choosing.bridge.updater.install()).rejects.toThrow(/Restart to update/);
-  expect(Object.keys(choosing.bridge.updater).sort(), "the page asks only to check or install").toEqual(["check", "install", "onState", "seen"]);
+  expect(Object.keys(choosing.bridge.updater).sort(), "the page asks only to check or install").toEqual(["check", "install", "onState", "seen", "setAutomatic"]);
 });
 
 it("a laptop connected to another computer as its client keeps the update bridge on its own page", async () => {
@@ -269,7 +269,7 @@ it("a laptop connected to another computer as its client keeps the update bridge
   rule.show(local);
   expect(rule.offered(local.event)).toBe(true);
   for (const channel of ["update:check", "update:install", "update:get-state", "update:seen"]) expect(() => handlers.get(channel)(local.event), channel).not.toThrow();
-  expect(Object.keys(bridgeFor(LOCAL).bridge.updater).sort()).toEqual(["check", "install", "onState", "seen"]);
+  expect(Object.keys(bridgeFor(LOCAL).bridge.updater).sort()).toEqual(["check", "install", "onState", "seen", "setAutomatic"]);
 });
 
 it("a downloaded update installs when the app quits, except a system package, which is the person's to install", async () => {
