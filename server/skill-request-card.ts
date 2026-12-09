@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { redactSecretsInText } from "./redact.ts";
-import { fetchSkillFromSource } from "./skill-fetch.ts";
+import { fetchSkillFromSource, type SkillImportSignIn } from "./skill-fetch.ts";
 import { isSkillReferencePath, MAX_SKILL_REFERENCES, STAGED_SKILL_REFERENCE_MAX_BYTES } from "./skill-storage.ts";
 import { listSkills, readSkillFile, readSkillReferences, STAGED_GIST_MAX } from "./skills.ts";
 import type { SkillRequestCardData } from "../shared/skill-request.ts";
@@ -9,20 +9,24 @@ import type { SkillRequestCardData } from "../shared/skill-request.ts";
 type SkillFile = { path: string; content: string };
 
 export function skillCardCopy(staged: {
-  action: "create" | "update";
+  action: "create" | "update" | "rename";
   name: string;
+  from?: string;
   gist: string;
   warnings: string[];
   files?: Array<{ path: string }>;
 }): { title: string; subtitle: string; tool: string } {
-  const warnings = staged.warnings.length ? `\n\nWarnings:\n- ${staged.warnings.join("\n- ")}` : "";
   const references = (staged.files ?? []).filter((file) => file.path !== "SKILL.md").length;
   const referenceNote = references ? ` It keeps ${references} reference file${references === 1 ? "" : "s"} the bot reads when needed.` : "";
   return {
     title: staged.action === "create"
       ? `Enable skill "${staged.name}"?`
-      : `Update skill "${staged.name}"?`,
-    subtitle: `${staged.gist || staged.name}\n\nAdds one line to the prompt index; the body is read only when used.${referenceNote}${warnings}`,
+      : staged.action === "rename"
+        ? `Rename skill "${staged.from}" to "${staged.name}"?`
+        : `Update skill "${staged.name}"?`,
+    subtitle: staged.action === "rename"
+      ? `${staged.gist}\n\nAssignments, sharing and its files move with it.`
+      : `${staged.gist || staged.name}\n\nAdds one line to the prompt index; the body is read only when used.${referenceNote}`,
     tool: "stage_skill",
   };
 }
@@ -56,11 +60,16 @@ export function parseSkillManageReferences(value: unknown): SkillFile[] | { erro
  * the person's computer) and turn it into a create request, so it gets the same card, scan and name checks as one the
  * bot wrote. Only SKILL.md and its references/<topic>.md files come in; the card says what was left behind.
  */
-export async function importedSkillRequest<T extends Record<string, unknown>>(body: T, fetcher: typeof fetch = fetch, cancel?: AbortSignal): Promise<T | { importError: string }> {
+export async function importedSkillRequest<T extends Record<string, unknown>>(
+  body: T,
+  fetcher: typeof fetch = fetch,
+  cancel?: AbortSignal,
+  authorization?: () => Promise<SkillImportSignIn>,
+): Promise<T | { importError: string }> {
   if (body.action !== "import") return body;
   const source = typeof body.source === "string" ? body.source.trim() : "";
   if (!source) return { importError: "skill_manage import needs source: owner/repo, a GitHub link to a skill folder or its SKILL.md, or a skills.sh link." };
-  const fetched = await fetchSkillFromSource(source, fetcher, cancel);
+  const fetched = await fetchSkillFromSource(source, fetcher, cancel, authorization);
   if ("error" in fetched) return { importError: `Could not import a skill from ${source}: ${fetched.error}` };
   if (fetched.skills.length !== 1) {
     const names = fetched.skills.map((skill) => skill.source.split("/").pop()).join(", ");

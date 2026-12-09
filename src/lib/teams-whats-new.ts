@@ -36,7 +36,25 @@ export function teamsAction({ team, viewer, account, canAddCloud }: {
   return { kind: "start", inApp: canAddCloud && audience === "own", url: startTeamsUrl(account?.staging === true) };
 }
 
-export type TeamsStep = "seen" | "invite" | "start_team" | "got_it" | "not_now" | "close";
+/** The account menu's Create a team, for someone with no team: what What's new's Team slide starts (Add a Cloud in the app
+ * for a plan of one's own, else the website's Team checkout), wherever that slide may show. Null where it may not. */
+export function createTeamAction({ team, account, canAddCloud, branded, organization, promotions, remote }: {
+  team: boolean;
+  account: CloudAccountState | null;
+  canAddCloud: boolean;
+  branded: boolean;
+  /** An organization runs this desktop; null while that is read. */
+  organization: boolean | null;
+  promotions: boolean;
+  remote: boolean;
+}): { inApp: true } | { inApp: false; url: string } | null {
+  if (team || branded || organization !== false || !promotions || remote) return null;
+  const action = teamsAction({ team: null, viewer: null, account, canAddCloud });
+  if (action.kind !== "start") return null;
+  return action.inApp ? { inApp: true } : { inApp: false, url: startTeamUrl(account?.staging === true) };
+}
+
+export type TeamsStep = "seen" | "invite" | "start_team" | "see_team_plans" | "got_it" | "not_now" | "close";
 type TeamsAudience = "team_admin" | "team_member" | "no_team";
 
 export function teamsAudience(action: TeamsAction): TeamsAudience {

@@ -83,6 +83,7 @@ describe("what the step says", () => {
     expect(toolsSummary({ ...FOUND, tools: [
       { name: "a", source: "claudeCode" }, { name: "b", source: "claudeCode" }, { name: "c", source: "claudeDesktop" }, { name: "d", source: "gemini" },
     ] })).toBe("4 MCP servers from Claude Code, Claude Desktop, and Gemini CLI");
+    expect(skillsSummary({ ...FOUND, skills: [{ name: "a", source: "hermes" }, { name: "b", source: "openclaw" }] })).toBe("2 from Hermes Agent and OpenClaw");
   });
 
   it("sums up in one line, with a note only for what was left out", () => {
@@ -111,6 +112,14 @@ describe("what the step says", () => {
         "Your organization doesn't allow g.",
         "Your MCP servers were being changed. Add h later in Apps → MCP servers.",
       ],
+    });
+  });
+
+  it("says how to bring a skill in again when the copy holding its name lost its source folder", () => {
+    expect(importOutcome({ skills: { added: [], present: [], skipped: [{ name: "review", reason: "conflict-stale" }], filesLeftOut: 0, review: [] } })).toEqual({
+      line: "Nothing new was added.",
+      done: false,
+      notes: ["Skipped review: an older copy with that name is still here, but the skill is no longer where it came from. Remove that copy in a bot's Skills settings, then bring the skill in again."],
     });
   });
 

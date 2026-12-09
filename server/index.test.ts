@@ -1,5 +1,6 @@
 // The config pins one deliberately unknown driver, so the suite is deterministic with or without agent CLIs installed.
 import { EMAIL_TOOLS } from "./email/tools.ts";
+import { storedThread } from "./testing/registry.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -253,6 +254,15 @@ const api = async (method: string, path: string, body?: unknown): Promise<{ stat
   return { status: res.status, body: await res.json() };
 };
 
+/** A conversation's saved title: a bot's main thread shows as Main on the wire until a person names it. */
+const storedTitle = (botId: string, threadId: string): string | undefined => {
+  try {
+    return storedThread(join(home, ".openmausbot"), botId, threadId)?.title;
+  } catch {
+    return undefined;
+  }
+};
+
 const releaseTurn = async (botId: string) => {
   writeFileSync(fakeClaudeRelease, "release");
   try {
@@ -471,7 +481,7 @@ beforeAll(async () => {
       'import { appendFileSync, existsSync } from "node:fs";',
       'const args = process.argv.slice(2);',
       `appendFileSync(${JSON.stringify(fakeSshLog)}, JSON.stringify(args) + "\\n");`,
-      `if (existsSync(${JSON.stringify(fakeSshUnavailable)})) { console.error("fixture SSH is unavailable"); process.exit(255); }`,
+      `if (existsSync(${JSON.stringify(fakeSshUnavailable)})) { console.error("ssh: connect to host fixture-vps port 22: Connection refused"); process.exit(255); }`,
       'if (args[0] === "-F") args.splice(0, 2);',
       'if (args.length === 4 && args.slice(0, 3).join(" ") === "-O check --") process.exit(255);',
       'if (args.length === 8 && args.slice(0, 6).join(" ") === "-o BatchMode=yes -o PermitLocalCommand=no -T --" && args[7] === "true") process.exit(0);',
@@ -747,6 +757,16 @@ beforeAll(async () => {
           id: "linked-video-message", at: 13, parentId: "delivered-image-reply-message", role: "bot", kind: "text",
           text: `[Clip](<${pathToFileURL(linkedVideo).href}>) and [notes](<${pathToFileURL(linkedFile).href}>)`,
           from: { botId: "test-bot-a", name: "Test bot A", color: "purple" },
+        },
+        {
+          id: "handoff-result-card", at: 14, parentId: "linked-video-message", role: "bot", kind: "activity",
+          roomRequest: { id: "handoff-request", phase: "result" },
+          attachments: [{ kind: "file", path: deliveredImage, mime: "image/png", name: "returned.png" }],
+          from: { botId: "test-bot-a", name: "Test bot A", color: "purple" },
+        },
+        {
+          id: "plain-activity-card", at: 15, parentId: "handoff-result-card", role: "bot", kind: "activity",
+          tool: { name: "Did something", ok: true },
         },
       ],
     }),
@@ -1443,9 +1463,9 @@ describe("harness HTTP API", () => {
         .find((candidate: { id: string }) => candidate.id === bot.id)?.busy, { timeout: 5_000 }).toBe(true);
 
       const dump = z.object({
-        mcpConfig: z.object({ mcpServers: z.object({ ogb: z.object({ args: z.array(z.string()) }) }) }),
+        askSocket: z.string(),
       }).parse(await readJsonFileWhenReady(isolatedDump));
-      questionSocket = connect(dump.mcpConfig.mcpServers.ogb.args[1]!);
+      questionSocket = connect(dump.askSocket);
       questionSocket.on("data", (chunk) => {
         socketBuffer += chunk.toString();
         const newline = socketBuffer.indexOf("\n");
@@ -1477,8 +1497,8 @@ describe("harness HTTP API", () => {
       writeFileSync(isolatedFinishGate, "finish");
       await expect.poll(async () => (await isolatedApi("GET", "/api/bots?messages=0")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)?.busy, { timeout: 5_000 }).toBe(false);
-      await expect.poll(() => providerReply, { timeout: 5_000 }).toMatchObject({ behavior: "answer" });
-      expect(providerReply?.message).toContain("turn is ending");
+      // The turn ended with the question open: Claude gets it back with no answer filled in, never one made up.
+      await expect.poll(() => providerReply, { timeout: 5_000 }).toMatchObject({ behavior: "allow", updatedInput: { answers: {} } });
       const settled = (await isolatedApi("GET", `/api/threads/${bot.threadId}/messages`)).body.messages
         .find((message: { id: string }) => message.id === cardId)?.card;
       expect(settled).toMatchObject({ requestType: "question", requestId });
@@ -1726,6 +1746,7 @@ describe("harness HTTP API", () => {
     expect(body.app).toBe("openmausbot");
     expect(typeof body.pid).toBe("number");
     expect(body.static).toBe(true);
+    expect(body.eventLogDrops).toEqual({ events: expect.any(Number), bytes: expect.any(Number) });
   });
 
   it("refuses a second live server that shares the same data directory", async () => {
@@ -1747,7 +1768,7 @@ describe("harness HTTP API", () => {
     try {
       const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
         // On Windows without wmic the lease reads the other server's start time through Windows PowerShell, whose first
-        // start on a CI runner takes several seconds. A loaded Linux runner can spend the same starting this process.
+        // start on a CI runner takes several seconds. Elsewhere the server's own start is the wait: over 5 s on a busy runner.
         const timer = setTimeout(() => reject(new Error("competing server did not exit")), process.platform === "win32" ? 30_000 : 20_000);
         timer.unref?.();
         contender.once("close", (code, signal) => {
@@ -2057,38 +2078,30 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("persists room setup and blocks the first message until it is finished", async () => {
+  it("makes a room ready to chat at once, named after its bots, and still takes an older client's setup", async () => {
     const bot = (await api("GET", "/api/bots")).body.bots[0];
-    const created = await api("POST", "/api/groups", { name: "Setup probe", memberIds: [bot.id] });
+    const created = await api("POST", "/api/groups", { memberIds: [bot.id] });
     expect(created.status).toBe(201);
     const group = created.body.group;
     try {
-      expect(group).toMatchObject({ setupCompletedAt: null, setupSkippedAt: null, messages: [] });
-      const blocked = await api("POST", `/api/groups/${group.id}/messages`, { text: "before setup" });
-      expect(blocked.status).toBe(409);
-      expect((await api("GET", "/api/bots")).body.groups.find((candidate: { id: string }) => candidate.id === group.id).messages).toHaveLength(0);
+      expect(group).toMatchObject({ name: bot.name, bulletin: "", defaultResponder: { kind: "member", botId: bot.id }, setupSkippedAt: null, messages: [] });
+      expect(group.setupCompletedAt).toEqual(expect.any(Number));
+      const again = await api("POST", "/api/groups", { memberIds: [bot.id] });
+      expect(again.body.group.name).toBe(`${bot.name} 2`);
+      await api("DELETE", `/api/groups/${again.body.group.id}`);
 
-      const invalid = await api("PATCH", `/api/groups/${group.id}/setup`, {
-        action: "complete",
-        cwd: null,
-        bulletin: "",
-        defaultResponder: { kind: "member", botId: "missing" },
-      });
-      expect(invalid.status).toBe(400);
-
-      const completed = await api("PATCH", `/api/groups/${group.id}/setup`, {
+      const older = await api("PATCH", `/api/groups/${group.id}/setup`, {
         action: "complete",
         cwd: null,
         bulletin: "shared brief",
         defaultResponder: { kind: "member", botId: bot.id },
       });
-      expect(completed.status).toBe(200);
-      expect(completed.body.group).toMatchObject({ bulletin: "shared brief", setupCompletedAt: expect.any(Number) });
-      expect((await api("GET", "/api/bots")).body.groups.find((candidate: { id: string }) => candidate.id === group.id)).toMatchObject({
-        bulletin: "shared brief",
-        setupSkippedAt: null,
-      });
+      expect(older.status).toBe(200);
+      expect(older.body.group).toMatchObject({ bulletin: "shared brief", setupCompletedAt: group.setupCompletedAt });
+
+      expect((await api("POST", `/api/groups/${group.id}/messages`, { text: "first words" })).status).toBe(202);
     } finally {
+      await api("POST", `/api/groups/${group.id}/interrupt`, {});
       await api("DELETE", `/api/groups/${group.id}`);
     }
   });
@@ -2263,8 +2276,9 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("replaces a first-message snippet title with a generated one once the one-shot answers", async () => {
+  it("replaces a first-message snippet title after the bot replies, using both excerpts", async () => {
     writeFileSync(oneShotTextFile, "Fix login timeout\n");
+    rmSync(oneShotTextDump, { force: true });
     const created = await api("POST", "/api/bots", {
       modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       requireAvailableModel: true,
@@ -2276,13 +2290,69 @@ describe("harness HTTP API", () => {
         text: "every login hangs after the session expires",
       });
       expect(sent.status).toBe(202);
-      await expect.poll(async () => {
-        const state = (await api("GET", "/api/bots?messages=0")).body.bots.find(
-          (candidate: { id: string }) => candidate.id === bot.id,
-        );
-        return state?.tasks?.find((task: { threadId: string }) => task.threadId === sent.body.threadId)?.title;
-      }, { timeout: 5_000 }).toBe("Fix login timeout");
+      await releaseTurn(bot.id);
+      await expect.poll(() => storedTitle(bot.id, sent.body.threadId), { timeout: 5_000 }).toBe("Fix login timeout");
+      const state = (await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id);
+      expect(state.tasks.find((task: { threadId: string }) => task.threadId === sent.body.threadId).title).toBe("Main");
+      const { prompt } = JSON.parse(readFileSync(oneShotTextDump, "utf8"));
+      expect(prompt).toContain("every login hangs after the session expires");
+      expect(prompt).toContain("Bot: released");
     } finally {
+      await api("POST", `/api/bots/${bot.id}/interrupt`).catch(() => undefined);
+      await api("DELETE", `/api/bots/${bot.id}`);
+      rmSync(oneShotTextFile, { force: true });
+    }
+  });
+
+  it("validates and saves the title model without losing the follow-up setting", async () => {
+    try {
+      expect((await api("PATCH", "/api/config", { threadTitles: { model: { instanceId: "missing", model: "missing" } } })).status).toBe(400);
+      const model = { instanceId: "claude", model: "claude-sonnet-5" };
+      expect((await api("PATCH", "/api/config", { threadTitles: { model } })).status).toBe(200);
+      const configured = await api("PATCH", "/api/config", { threadTitles: { followUp: true } });
+      expect(configured.status).toBe(200);
+      expect(configured.body.threadTitles).toMatchObject({ model, followUp: true });
+      expect((await api("GET", "/api/config")).body.threadTitles).toMatchObject({ model, followUp: true });
+      expect((await api("PATCH", "/api/config", { threadTitles: { model: null } })).body.threadTitles).toMatchObject({ model: null, followUp: true });
+    } finally {
+      await api("PATCH", "/api/config", { threadTitles: { model: null, followUp: false } });
+    }
+  });
+
+  it("only updates a generated title on follow-up when enabled, and keeps a manual rename", async () => {
+    writeFileSync(oneShotTextFile, "Login | timeout fix\n");
+    const created = await api("POST", "/api/bots", { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" }, requireAvailableModel: true });
+    expect(created.status).toBe(201);
+    const bot = created.body.bot;
+    const title = async () => storedTitle(bot.id, bot.threadId);
+    try {
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Fix the login timeout" })).status).toBe(202);
+      await releaseTurn(bot.id);
+      await expect.poll(title, { timeout: 5_000 }).toBe("Login | timeout fix");
+      writeFileSync(oneShotTextFile, "Billing | tax export\n");
+      rmSync(oneShotTextDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Now fix the tax export" })).status).toBe(202);
+      await releaseTurn(bot.id);
+      expect(existsSync(oneShotTextDump)).toBe(false);
+      expect(await title()).toBe("Login | timeout fix");
+      expect((await api("PATCH", "/api/config", { threadTitles: { followUp: true } })).status).toBe(200);
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Now fix the tax export" })).status).toBe(202);
+      await releaseTurn(bot.id);
+      await expect.poll(title, { timeout: 5_000 }).toBe("Billing | tax export");
+      const generated = JSON.parse(readFileSync(oneShotTextDump, "utf8"));
+      expect(generated.prompt).toContain("Current title: Login | timeout fix");
+      expect(generated.prompt).toContain("Bot: released");
+      expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { title: "Billing | tax export" })).status).toBe(200);
+      writeFileSync(oneShotTextFile, "Unwanted title\n");
+      rmSync(oneShotTextDump, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Also check invoices" })).status).toBe(202);
+      await releaseTurn(bot.id);
+      expect(existsSync(oneShotTextDump)).toBe(false);
+      expect(await title()).toBe("Billing | tax export");
+      const named = (await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id);
+      expect(named.tasks.find((task: { threadId: string }) => task.threadId === bot.threadId).title).toBe("Billing | tax export");
+    } finally {
+      await api("PATCH", "/api/config", { threadTitles: { followUp: false } }).catch(() => undefined);
       await api("POST", `/api/bots/${bot.id}/interrupt`).catch(() => undefined);
       await api("DELETE", `/api/bots/${bot.id}`);
       rmSync(oneShotTextFile, { force: true });
@@ -2302,18 +2372,14 @@ describe("harness HTTP API", () => {
       rmSync(oneShotTextDump, { force: true });
       const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text: firstMessage });
       expect(sent.status).toBe(202);
+      await releaseTurn(bot.id);
       await expect.poll(() => existsSync(oneShotTextDump), { timeout: 5_000 }).toBe(true);
       const seen = JSON.parse(readFileSync(oneShotTextDump, "utf8"));
-      const outputAt = seen.argv.indexOf("--output-format");
-      expect(outputAt).toBeGreaterThan(-1);
-      expect(seen.argv[outputAt + 1]).toBe("text");
+      expect(seen.argv).toContain("--no-session-persistence");
+      expect(seen.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("512");
       expect(seen.prompt).toContain("Name the conversation");
       await new Promise((resolve) => setTimeout(resolve, 150));
-      const state = (await api("GET", "/api/bots?messages=0")).body.bots.find(
-        (candidate: { id: string }) => candidate.id === bot.id,
-      );
-      expect(state.tasks.find((task: { threadId: string }) => task.threadId === sent.body.threadId).title)
-        .toBe(firstMessage);
+      await expect.poll(() => storedTitle(bot.id, sent.body.threadId), { timeout: 5_000 }).toBe(firstMessage);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`).catch(() => undefined);
       await api("DELETE", `/api/bots/${bot.id}`);
@@ -2338,6 +2404,7 @@ describe("harness HTTP API", () => {
         text: "every login hangs after the session expires",
       });
       expect(sent.status).toBe(202);
+      writeFileSync(fakeClaudeRelease, "release");
       await expect.poll(async () => {
         const state = (await api("GET", "/api/bots?messages=0")).body.groups.find(
           (candidate: { id: string }) => candidate.id === room.id,
@@ -2345,6 +2412,47 @@ describe("harness HTTP API", () => {
         return state?.tasks?.find((task: { threadId: string }) => task.threadId === room.threadId)?.title;
       }, { timeout: 5_000 }).toBe("Fix login timeout");
     } finally {
+      rmSync(fakeClaudeRelease, { force: true });
+      await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
+      await api("DELETE", `/api/groups/${room.id}`);
+      await api("DELETE", `/api/bots/${member.id}`);
+      rmSync(oneShotTextFile, { force: true });
+    }
+  });
+
+  it("keeps a room's manual title when follow-up renames are enabled", async () => {
+    writeFileSync(oneShotTextFile, "Login | timeout fix\n");
+    const created = await api("POST", "/api/bots", { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" }, requireAvailableModel: true });
+    expect(created.status).toBe(201);
+    const member = created.body.bot;
+    const room = (await api("POST", "/api/groups", { name: "Titles", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } } })).body.group;
+    const title = async () => (await api("GET", "/api/bots?messages=0")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)
+      .tasks.find((task: { threadId: string }) => task.threadId === room.threadId).title;
+    try {
+      expect((await api("PATCH", "/api/config", { threadTitles: { followUp: true } })).status).toBe(200);
+      expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Fix the login timeout" })).status).toBe(202);
+      writeFileSync(fakeClaudeRelease, "release");
+      await expect.poll(title, { timeout: 5_000 }).toBe("Login | timeout fix");
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)?.working, { timeout: 10_000 }).toBe(false);
+      rmSync(fakeClaudeRelease, { force: true });
+      const pinned = await api("PATCH", `/api/groups/${room.id}/tasks/${room.threadId}`, { pinned: true, title: "Login | timeout fix" });
+      expect(pinned.body.task).toMatchObject({ pinned: true, title: "Login | timeout fix", titleMode: "automatic" });
+      const unpinned = await api("PATCH", `/api/groups/${room.id}/tasks/${room.threadId}`, { pinned: false });
+      expect(unpinned.body.task).toMatchObject({ title: "Login | timeout fix", titleMode: "automatic" });
+      expect(unpinned.body.task.pinned).toBeUndefined();
+      const renamed = await api("PATCH", `/api/groups/${room.id}/tasks/${room.threadId}`, { title: "Login | timeout fix" });
+      expect(renamed.status).toBe(200);
+      expect(renamed.body.task).toMatchObject({ title: "Login | timeout fix", titleMode: "manual" });
+      writeFileSync(oneShotTextFile, "Unwanted title\n");
+      rmSync(oneShotTextDump, { force: true });
+      expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Now check the tax export" })).status).toBe(202);
+      writeFileSync(fakeClaudeRelease, "release");
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.groups.find((candidate: { id: string }) => candidate.id === room.id)?.working, { timeout: 10_000 }).toBe(false);
+      expect(existsSync(oneShotTextDump)).toBe(false);
+      expect(await title()).toBe("Login | timeout fix");
+    } finally {
+      rmSync(fakeClaudeRelease, { force: true });
+      await api("PATCH", "/api/config", { threadTitles: { followUp: false } }).catch(() => undefined);
       await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await api("DELETE", `/api/groups/${room.id}`);
       await api("DELETE", `/api/bots/${member.id}`);
@@ -2382,6 +2490,7 @@ describe("harness HTTP API", () => {
       rmSync(oneShotTextDump, { force: true });
       const sent = await api("POST", `/api/groups/${room.id}/messages`, { text });
       expect(sent.status).toBe(202);
+      writeFileSync(fakeClaudeRelease, "release");
       await expect.poll(() => existsSync(oneShotTextDump), { timeout: 5_000 }).toBe(true);
       const seen = JSON.parse(readFileSync(oneShotTextDump, "utf8"));
       expect(seen.prompt).toContain(firstMessage);
@@ -2393,6 +2502,7 @@ describe("harness HTTP API", () => {
       expect(state.tasks.find((task: { threadId: string }) => task.threadId === room.threadId).title)
         .toBe(firstMessage);
     } finally {
+      rmSync(fakeClaudeRelease, { force: true });
       await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
       await api("DELETE", `/api/groups/${room.id}`);
       await api("DELETE", `/api/bots/${member.id}`);
@@ -2499,6 +2609,22 @@ describe("harness HTTP API", () => {
       expect((await api("DELETE", `/api/groups/${room.id}/tasks/${originalThread}`)).status).toBe(400);
       expect((await api("POST", `/api/groups/${room.id}/tasks/missing-thread`)).status).toBe(404);
       expect((await api("POST", `/api/groups/${room.id}/tasks`, { title: 42 })).status).toBe(400);
+    } finally {
+      await api("DELETE", `/api/groups/${room.id}`);
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
+  it.each([true, false])("sets a room thread's pinned state to %s and renames it in the same PATCH", async (pinned) => {
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const room = (await api("POST", "/api/groups", { name: "Room", memberIds: [bot.id] })).body.group;
+    const path = `/api/groups/${room.id}/tasks/${room.threadId}`;
+    try {
+      expect((await api("PATCH", path, { pinned: !pinned })).status).toBe(200);
+      const updated = await api("PATCH", path, { pinned, title: "Release plan" });
+      expect(updated.status).toBe(200);
+      expect(updated.body.task).toMatchObject({ title: "Release plan", titleMode: "manual" });
+      expect(updated.body.task.pinned).toBe(pinned ? true : undefined);
     } finally {
       await api("DELETE", `/api/groups/${room.id}`);
       await api("DELETE", `/api/bots/${bot.id}`);
@@ -3593,6 +3719,9 @@ describe("harness HTTP API", () => {
       }
     };
     type ComputerDump = { mcpConfig: { mcpServers: { computer?: { args?: string[] } } } };
+    const loggedEvent = async (threadId: string, type: string) =>
+      ((await api("GET", `/api/threads/${threadId}/events`)).body.entries as Array<{ kind: string; data: any }>)
+        .find((entry) => entry.kind === "runtime" && entry.data.type === type)?.data;
     const promptsOnBoat = () => boatRouteCalls.filter(call => call.method === "POST" && call.path === `/sandboxes/${managedBoatCreateId}/prompt`).length;
     let promptBaseline = 0;
     const promptedOnTeamComputer = async (count: number, botId: string) => {
@@ -3660,17 +3789,16 @@ describe("harness HTTP API", () => {
       expect(siblingMessages.some((message) => (message.tool?.name ?? "").startsWith("Waiting for its turn on this computer"))).toBe(true);
       const stoppedChip = siblingMessages.find((message) => (message.tool?.name ?? "").startsWith("Stopped waiting for the computer after "));
       expect(stoppedChip?.tool?.ok).toBe(true);
-      const siblingEvents = ((await api("GET", `/api/threads/${sibling.threadId}/events`)).body.entries as Array<{ kind: string; data: any }>)
-        .filter((entry) => entry.kind === "runtime").map((entry) => entry.data);
-      expect(siblingEvents.find((event) => event.type === "turn.wait_started")).toMatchObject({
+      await expect.poll(() => loggedEvent(sibling.threadId, "turn.wait_ended"), { timeout: 5_000 }).toMatchObject({
+        holder: { name: "Direct shared" },
+        outcome: "stopped",
+        waitedMs: expect.any(Number),
+      });
+      expect(await loggedEvent(sibling.threadId, "turn.wait_started")).toMatchObject({
         holder: { name: "Direct shared" },
         resource: expect.stringMatching(/^computer:/),
       });
-      expect(siblingEvents.find((event) => event.type === "turn.wait_ended")).toMatchObject({
-        holder: { name: "Direct shared" },
-        outcome: "stopped",
-      });
-      expect(siblingEvents.find((event) => event.type === "turn.wait_ended").waitedMs).toBeGreaterThanOrEqual(0);
+      expect((await loggedEvent(sibling.threadId, "turn.wait_ended")).waitedMs).toBeGreaterThanOrEqual(0);
       expect(claudePrompts().length - promptBaseline, "the sibling ran from the start").toBe(2);
       expect((await api("POST", `/api/bots/${botIds[0]}/tasks/${firstThread}`, {})).status).toBe(200);
       for (const action of ["sleep", "provision"]) {
@@ -3696,13 +3824,11 @@ describe("harness HTTP API", () => {
         (group: { id: string }) => group.id === roomId,
       ).messages;
       expect(roomMessages.some((message) => (message.tool?.name ?? "").startsWith("Waiting for its turn on this computer"))).toBe(true);
-      const roomEvents = ((await api("GET", `/api/threads/${room.threadId}/events`)).body.entries as Array<{ kind: string; data: any }>)
-        .filter((entry) => entry.kind === "runtime").map((entry) => entry.data);
-      expect(roomEvents.find((event) => event.type === "turn.wait_started")).toMatchObject({
-        resource: expect.stringMatching(/^computer:/),
-      });
-      expect(roomEvents.find((event) => event.type === "turn.wait_ended")).toMatchObject({
+      await expect.poll(() => loggedEvent(room.threadId, "turn.wait_ended"), { timeout: 5_000 }).toMatchObject({
         outcome: "acquired",
+      });
+      expect(await loggedEvent(room.threadId, "turn.wait_started")).toMatchObject({
+        resource: expect.stringMatching(/^computer:/),
       });
       expect(promptsOnBoat()).toBe(0);
       expect((await api("POST", `/api/team-computers/${requestId}/sleep`, {})).status).toBe(409);
@@ -5044,6 +5170,43 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("stores the department order: a partial, stable reorder every client reads back and is sent live", async () => {
+    const made = ["Order fixture A", "Order fixture B", "Order fixture C"];
+    const mine = (names: string[]) => names.filter((name) => made.includes(name));
+    const listed = async () => mine((await api("GET", "/api/sidebar-sections")).body.sections);
+    try {
+      for (const name of made) expect((await api("POST", "/api/sidebar-sections", { name, botIds: [] })).status).toBe(200);
+      expect(await listed()).toEqual(made);
+
+      const stream = await openSse(`${BASE}/api/events`);
+      try {
+        await stream.until((frame) => frame.kind === "hello");
+        const moved = await api("PUT", "/api/sidebar-sections/order", { sections: ["Order fixture C", "Order fixture A"] });
+        expect(moved.status).toBe(200);
+        expect(mine(moved.body.sections)).toEqual(["Order fixture C", "Order fixture B", "Order fixture A"]);
+        const frame = await stream.until((candidate) => candidate.kind === "sections" && mine(candidate.sections ?? [])[0] === "Order fixture C");
+        expect(frame.sections).toEqual(moved.body.sections);
+      } finally {
+        stream.close();
+      }
+      expect(await listed()).toEqual(["Order fixture C", "Order fixture B", "Order fixture A"]);
+      // A late device's first offer of its old order does not undo the order someone set.
+      const offered = await api("PUT", "/api/sidebar-sections/order", { sections: ["Order fixture A", "Order fixture C"], first: true });
+      expect(offered.status).toBe(200);
+      expect(mine(offered.body.sections)).toEqual(["Order fixture C", "Order fixture B", "Order fixture A"]);
+
+      const invalid = { status: 400, body: { error: "sections must be a non-empty array of distinct department names" } };
+      expect(await api("PUT", "/api/sidebar-sections/order", { sections: ["Order fixture A", "Order fixture A"] })).toMatchObject(invalid);
+      expect(await api("PUT", "/api/sidebar-sections/order", { sections: [] })).toMatchObject(invalid);
+      expect(await api("PUT", "/api/sidebar-sections/order", { sections: ["Order fixture A"], extra: true })).toMatchObject(invalid);
+      expect(await api("PUT", "/api/sidebar-sections/order", { sections: ["Order fixture A", "Nowhere"] }))
+        .toMatchObject({ status: 400, body: { error: "unknown department: Nowhere" } });
+      expect(await listed()).toEqual(["Order fixture C", "Order fixture B", "Order fixture A"]);
+    } finally {
+      for (const name of made) await api("DELETE", `/api/sidebar-sections?section=${encodeURIComponent(name)}`);
+    }
+  });
+
   it("rejects a sidebar section Chief collision without changing any bot", async () => {
     const incumbent = (await api("POST", "/api/bots")).body.bot;
     const incoming = (await api("POST", "/api/bots")).body.bot;
@@ -5326,6 +5489,11 @@ describe("harness HTTP API", () => {
     expect(Buffer.from(await imageWithRange.arrayBuffer()).equals(png)).toBe(true);
   });
 
+  const imagePromptText = (prompt: { message: { content: string | Array<{ type: string; text?: string }> } }) =>
+    typeof prompt.message.content === "string"
+      ? prompt.message.content
+      : prompt.message.content.filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n");
+
   it("keeps a channel image in its transcript while sending native pixels to the responder", async () => {
     const created = await api("POST", "/api/bots", {
       modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
@@ -5370,7 +5538,9 @@ describe("harness HTTP API", () => {
         text: expect.stringContaining("Describe this image"),
       });
       expect(JSON.stringify(dump.prompt)).not.toContain("attached-image");
-      expect(JSON.stringify(dump.prompt)).not.toContain(imagePath);
+      const channelMessage = imagePromptText(dump.prompt).split("\n").find((line) => line.startsWith("User: "));
+      expect(channelMessage).toBeDefined();
+      expect(JSON.parse(channelMessage!.slice("User: ".length))).toContain(`<attached-file path="${imagePath}" name="tiny.png" />`);
 
       const current = (await api("GET", "/api/bots?messages=20")).body.groups.find(
         (candidate: { id: string }) => candidate.id === room.id,
@@ -5404,7 +5574,7 @@ describe("harness HTTP API", () => {
       });
       expect(uploaded.status).toBe(201);
       const { path: imagePath } = await uploaded.json() as { path: string };
-      type Dump = { prompt: { message: { content: string | Array<{ type: string; source?: { data?: string } }> } } };
+      type Dump = { prompt: { message: { content: string | Array<{ type: string; text?: string; source?: { data?: string } }> } } };
       const imageBlocks = (dump: Dump) => {
         const { content } = dump.prompt.message;
         return typeof content === "string" ? [] : content.filter((part) => part.type === "image");
@@ -5433,7 +5603,7 @@ describe("harness HTTP API", () => {
         expect.objectContaining({ source: expect.objectContaining({ data: png.toString("base64") }) }),
       ]);
       expect(JSON.stringify(rewound.prompt)).not.toContain("attached-image");
-      expect(JSON.stringify(rewound.prompt)).not.toContain(imagePath);
+      expect(imagePromptText(rewound.prompt)).toContain(`<attached-file path="${imagePath}" name="tiny.png" />`);
       await releaseTurn(bot.id);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
@@ -7570,10 +7740,10 @@ describe("harness HTTP API", () => {
         expect(finished.status).toBe(201);
         expect(current.tasks).toHaveLength(2);
       } else {
-        expect(finished.status).toBe(409);
-        expect(finished.body.error).toMatch(/running/i);
+        // A person may rename a thread while its turn runs; the turn's own titles leave that name alone.
+        expect(finished.status).toBe(200);
         expect(current.tasks).toHaveLength(1);
-        expect(running.title).not.toBe("Delayed task");
+        expect(running).toMatchObject({ title: "Delayed task", titleMode: "manual" });
       }
     } finally {
       held.close();
@@ -8388,7 +8558,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("saves the Fish Audio model and keeps it across provider switches", async () => {
+  it("saves Fish Audio synthesis settings and keeps them across provider switches", async () => {
     try {
       const fish = await api("PUT", "/api/config", { tts: { provider: "fish" } });
       expect(fish.status).toBe(200);
@@ -8397,16 +8567,26 @@ describe("harness HTTP API", () => {
       const free = await api("PUT", "/api/config", { tts: { fishModel: "s2.1-pro-free" } });
       expect(free.status).toBe(200);
       expect(free.body.tts).toMatchObject({ provider: "fish", fishModel: "s2.1-pro-free" });
+      const s3Free = await api("PUT", "/api/config", { tts: { fishModel: "s3-pro-free" } });
+      expect(s3Free.status).toBe(200);
+      expect(s3Free.body.tts).toMatchObject({ provider: "fish", fishModel: "s3-pro-free" });
       expect((await api("PUT", "/api/config", { tts: { fishModel: "s1" } })).status).toBe(400);
 
+      const fishSynthesis = { temperature: 0.6, speed: 1.5 };
+      const tuned = await api("PUT", "/api/config", { tts: { fishModel: "drama-3", fishSynthesis } });
+      expect(tuned.status).toBe(200);
+      expect(tuned.body.tts).toMatchObject({ fishModel: "drama-3", fishSynthesis });
       const away = await api("PUT", "/api/config", { tts: { provider: "elevenlabs" } });
       expect(away.body.tts).not.toHaveProperty("fishModel");
+      expect(away.body.tts).not.toHaveProperty("fishSynthesis");
       const back = await api("PUT", "/api/config", { tts: { provider: "fish" } });
-      expect(back.body.tts).toMatchObject({ provider: "fish", fishModel: "s2.1-pro-free" });
+      expect(back.body.tts).toMatchObject({ provider: "fish", fishModel: "drama-3", fishSynthesis });
       const disk = JSON.parse(readFileSync(join(home, ".openmausbot", "config.json"), "utf8"));
-      expect(disk.tts).toMatchObject({ provider: "fish", fishModel: "s2.1-pro-free" });
+      expect(disk.tts).toMatchObject({ provider: "fish", fishModel: "drama-3", fishSynthesis });
+      const reset = await api("PUT", "/api/config", { tts: { fishSynthesis: {} } });
+      expect(reset.body.tts.fishSynthesis).toEqual({});
     } finally {
-      await api("PUT", "/api/config", { tts: { provider: "elevenlabs", voice: "", fishModel: "s2.1-pro" } }).catch(() => undefined);
+      await api("PUT", "/api/config", { tts: { provider: "elevenlabs", voice: "", fishModel: "s2.1-pro", fishSynthesis: {} } }).catch(() => undefined);
     }
   });
 
@@ -8981,7 +9161,8 @@ describe("harness HTTP API", () => {
   it("keeps a sign-in whose refresh failed on the network, and drops one whose token the server refuses", async () => {
     const oauth = await startFakeOAuth({ refreshStatus: 503 });
     const flaky = await startFakeHttpMcp({ guard: "tools/call", acceptBearer: oauth.isValid, wwwAuthenticate: oauth.challenge, wellKnown: protectedResourceOf(oauth), tools: [{ name: "buy" }] });
-    const refusing = await startFakeHttpMcp({ guard: "every-request", acceptBearer: () => false, wwwAuthenticate: oauth.challenge });
+    const ending = await startFakeOAuth({ rejectRefresh: true });
+    const refusing = await startFakeHttpMcp({ guard: "every-request", acceptBearer: () => false, wwwAuthenticate: ending.challenge });
     const oauthFile = join(home, ".openmausbot", "mcp-oauth.json");
     const tokensOf = (name: string) => JSON.parse(readFileSync(oauthFile, "utf8")).servers[name]?.tokens;
     const expire = (name: string) => {
@@ -9003,6 +9184,7 @@ describe("harness HTTP API", () => {
       expect(tokensOf("flaky").refresh).toEqual(expect.any(String));
 
       expect((await api("POST", "/api/mcp/servers/refusing/test")).body).toMatchObject({ ok: false, auth: "required" });
+      expect(ending.counts.refresh).toBeGreaterThan(0);
       expect(await serverListing("refusing")).toMatchObject({ auth: "needs-sign-in" });
       expect(tokensOf("refusing")).toBeUndefined();
     } finally {
@@ -9011,6 +9193,7 @@ describe("harness HTTP API", () => {
       await flaky.close();
       await refusing.close();
       await oauth.close();
+      await ending.close();
     }
   });
 
@@ -9026,7 +9209,7 @@ describe("harness HTTP API", () => {
       expect(created.status).toBe(201);
       expect(created.body.servers).toEqual([{
         name: "corp", type: "http", protocol: "legacy", url, headerKeys: [], enabled: false, apps: true, scope: "team",
-        oauth: { clientId: "corp-app", scopes: ["mcp", "offline_access"], clientSecretConfigured: true, redirectUri: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp-oauth\/callback$/) },
+        oauth: { clientId: "corp-app", scopes: ["mcp", "offline_access"], clientSecretConfigured: true, redirectUri: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp-oauth\/callback$/), redirectUriDefault: true },
       }]);
 
       expect((await api("POST", "/api/mcp/servers/corp/test")).body.auth).toBe("required");
@@ -9255,7 +9438,7 @@ describe("harness HTTP API", () => {
     await api("PUT", "/api/config", { rooms: { turnTimeoutMinutes: 5 } });
   });
 
-  it("cards asks when Claude's reviewer never started and remembers an exact configured MCP read", async () => {
+  it("cards asks when Claude's reviewer never started and remembers exact non-send MCP tools", async () => {
     // Haiku 4.5: the CLI takes `auto` but runs Manual and asks about everything.
     const bot = (await api("POST", "/api/bots", { name: "Quill" })).body.bot;
     const conns: Socket[] = [];
@@ -9273,9 +9456,9 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "count my notes" })).status).toBe(202);
       const dump = z.object({
-        mcpConfig: z.object({ mcpServers: z.object({ ogb: z.object({ args: z.array(z.string()) }) }) }),
+        askSocket: z.string(),
       }).parse(await readJsonFileWhenReady(fakeClaudeDump));
-      const socketPath = dump.mcpConfig.mcpServers.ogb.args[1];
+      const socketPath = dump.askSocket;
       const raise = async (
         id: string,
         command: string,
@@ -9284,7 +9467,7 @@ describe("harness HTTP API", () => {
       ) => {
         const conn = connect(socketPath);
         conns.push(conn);
-        const answered = new Promise<{ behavior: string; always?: boolean }>((resolve) => {
+        const answered = new Promise<{ behavior: string; updatedPermissions?: unknown[] }>((resolve) => {
           let buf = "";
           conn.on("data", (chunk) => {
             buf += chunk;
@@ -9318,7 +9501,7 @@ describe("harness HTTP API", () => {
       expect(notices[0].tool!.name).toContain("asks before each action");
 
       expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: card.requestId, behavior: "allow", always: true })).status).toBe(200);
-      await expect(first).resolves.toMatchObject({ behavior: "allow", always: true });
+      await expect(first).resolves.toMatchObject({ behavior: "allow", updatedPermissions: [expect.objectContaining({ behavior: "allow" })] });
 
       const second = raise("ask-ls", "ls memory");
       await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "ls memory")?.card?.title).toBe("Approval needed");
@@ -9327,7 +9510,7 @@ describe("harness HTTP API", () => {
       expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: secondCard.requestId, behavior: "allow" })).status).toBe(200);
       const plain = await second;
       expect(plain).toMatchObject({ behavior: "allow" });
-      expect(plain).not.toHaveProperty("always");
+      expect(plain).not.toHaveProperty("updatedPermissions");
 
       const firstLinear = raise("ask-linear-list-1", "list KAT issues", { team: "KAT" }, "mcp__linear__list_issues");
       const linearCard = await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "list KAT issues")?.card).toBeTruthy()
@@ -9347,12 +9530,51 @@ describe("harness HTTP API", () => {
       await expect(repeatedLinear).resolves.toMatchObject({ behavior: "allow" });
       expect((await messages()).find((m) => m.card?.subtitle === "list KAT issues again")).toBeUndefined();
 
+      // An ACP engine can report an MCP call as a generic "other" ask with the tool's name only in the summary.
+      const genericSaved = raise("ask-generic-saved", "Run mcp_linear_list_issues", { team: "KAT" }, "other");
+      await expect(genericSaved).resolves.toMatchObject({ behavior: "allow" });
+      expect((await messages()).find((m) => m.card?.subtitle === "Run mcp_linear_list_issues")).toBeUndefined();
+
+      const firstGeneric = raise("ask-generic-1", "Run mcp_linear_get_issue", { issue: "KAT-1" }, "other");
+      await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "Run mcp_linear_get_issue")?.card).toBeTruthy();
+      const genericCard = (await messages()).find((m) => m.card?.subtitle === "Run mcp_linear_get_issue")!.card!;
+      expect(genericCard.allowKey).toMatch(/^provider-tool:claude:linear:get_issue:/);
+      expect((await api("POST", `/api/bots/${bot.id}/always-allow`, { threadId: bot.threadId, allowKey: genericCard.allowKey })).status).toBe(200);
+      expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: genericCard.requestId, behavior: "allow" })).status).toBe(200);
+      await expect(firstGeneric).resolves.toMatchObject({ behavior: "allow" });
+      const repeatedGeneric = raise("ask-generic-2", "Run mcp_linear_get_issue for KAT-2", { issue: "KAT-2" }, "other");
+      await expect(repeatedGeneric).resolves.toMatchObject({ behavior: "allow" });
+      expect((await messages()).find((m) => m.card?.subtitle === "Run mcp_linear_get_issue for KAT-2")).toBeUndefined();
+
+      const genericSend = raise("ask-generic-send", "Run mcp_composio_GMAIL_SEND_EMAIL", {}, "other");
+      await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "Run mcp_composio_GMAIL_SEND_EMAIL")?.card).toBeTruthy();
+      const genericSendCard = (await messages()).find((m) => m.card?.subtitle === "Run mcp_composio_GMAIL_SEND_EMAIL")!.card!;
+      expect(genericSendCard.allowKey).toBeUndefined();
+      expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: genericSendCard.requestId, behavior: "deny" })).status).toBe(200);
+      await expect(genericSend).resolves.toMatchObject({ behavior: "deny" });
+
       const linearWrite = raise("ask-linear-create", "create KAT issue", { team: "KAT" }, "mcp__linear__create_issue");
       await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "create KAT issue")?.card?.title).toBe("Approval needed");
       const writeCard = (await messages()).find((m) => m.card?.subtitle === "create KAT issue")!.card!;
-      expect(writeCard.allowKey).toBeUndefined();
+      expect(writeCard.allowKey).toMatch(/^provider-tool:claude:linear:create_issue:/);
       expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: writeCard.requestId, behavior: "deny" })).status).toBe(200);
       await expect(linearWrite).resolves.toMatchObject({ behavior: "deny" });
+
+      const batchTool = "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL";
+      const firstBatch = raise("ask-batch-1", "read mail batch", { tools: [{ tool_slug: "GMAIL_FETCH_EMAILS", arguments: {} }] }, batchTool);
+      await expect.poll(async () => (await messages()).find(m => m.card?.subtitle === "read mail batch")?.card?.allowKey).toBeTruthy();
+      const batchCard = (await messages()).find(m => m.card?.subtitle === "read mail batch")!.card!;
+      expect((await api("POST", `/api/bots/${bot.id}/always-allow`, { threadId: bot.threadId, allowKey: batchCard.allowKey })).status).toBe(200);
+      expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: batchCard.requestId, behavior: "allow" })).status).toBe(200);
+      await expect(firstBatch).resolves.toMatchObject({ behavior: "allow" });
+      await expect(raise("ask-batch-2", "read mail batch again", {}, batchTool)).resolves.toMatchObject({ behavior: "allow" });
+      expect((await messages()).some(m => m.card?.subtitle === "read mail batch again")).toBe(false);
+      const send = raise("ask-send-after-grant", "send mail still asks", {}, "mcp__composio__GMAIL_SEND_EMAIL");
+      await expect.poll(async () => (await messages()).find(m => m.card?.subtitle === "send mail still asks")?.card).toBeTruthy();
+      const sendCard = (await messages()).find(m => m.card?.subtitle === "send mail still asks")!.card!;
+      expect(sendCard.allowKey).toBeUndefined();
+      expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId: sendCard.requestId, behavior: "deny" })).status).toBe(200);
+      await expect(send).resolves.toMatchObject({ behavior: "deny" });
 
       const widen = raise("ask-widen", "ls /", { dangerouslyDisableSandbox: true });
       await expect.poll(async () => (await messages()).find((m) => m.card?.subtitle === "ls /")?.card?.title).toBe("Approval needed");
@@ -9403,9 +9625,9 @@ describe("harness HTTP API", () => {
       expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-haiku-4-5" }, approvalMode: "auto" })).status).toBe(200);
       rmSync(fakeClaudeDump, { force: true });
       expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "read my ledger" })).status).toBe(202);
-      const dump = z.object({ mcpConfig: z.object({ mcpServers: z.object({ ogb: z.object({ args: z.array(z.string()) }) }) }) }).parse(await readJsonFileWhenReady(fakeClaudeDump));
+      const dump = z.object({ askSocket: z.string() }).parse(await readJsonFileWhenReady(fakeClaudeDump));
       const raise = async (id: string, summary: string, tool: string) => {
-        const conn = connect(dump.mcpConfig.mcpServers.ogb.args[1]);
+        const conn = connect(dump.askSocket);
         conns.push(conn);
         const answered = new Promise<{ behavior: string }>((resolve) => {
           let buf = "";
@@ -9766,6 +9988,9 @@ describe("harness HTTP API", () => {
         expect((await api("PATCH", "/api/config", { threads: { maxConcurrentPerBot: 1 } })).status).toBe(200);
         expect((await api("POST", `/api/bots/${bot.id}/setup-request`, { threadId: bot.threadId })).status).toBe(200);
         const holder = (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Hold the slot" })).body.task;
+        // The bot's main thread is never at capacity, and it stays on the first conversation: make the holder main so the
+        // greeting's thread waits for the slot.
+        expect((await api("PATCH", `/api/bots/${bot.id}`, { mainThreadChoice: holder.threadId })).status).toBe(200);
         rmSync(fakeClaudeDump, { force: true });
         expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "hold the one slot", threadId: holder.threadId })).status).toBe(202);
         await readJsonFileWhenReady<Seen>(fakeClaudeDump, 15_000);
@@ -9967,7 +10192,7 @@ describe("harness HTTP API", () => {
   it("keeps skill authoring on by default and persists an explicit opt-out", async () => {
     const before = await api("GET", "/api/config");
     expect(before.status).toBe(200);
-    expect(before.body.features).toEqual({ browser: false, skillAuthoring: true, skillReview: false, skillReviewSteps: 10, skillsLibrary: false, shareLearnedSkills: "off", showToolCalls: false, sharedComputers: false, claudeUserMcp: false, claudeUserSkills: false, autoRecall: true, roomMemoryCapture: false, parallelRoomJobs: true, savedSteps: true, savedStepsHere: process.platform === "darwin", usbPhoneTakeover: false });
+    expect(before.body.features).toEqual({ browser: false, skillAuthoring: true, skillReview: false, skillReviewSteps: 10, skillsLibrary: false, shareLearnedSkills: "off", showToolCalls: false, sharedComputers: false, claudeUserMcp: false, continueAfterLimit: false, claudeUserSkills: false, autoRecall: true, roomMemoryCapture: false, parallelRoomJobs: true, savedSteps: true, savedStepsHere: process.platform === "darwin", skillBurger: true, threadTabs: false, suggestedReplies: true, promotions: true, allPlaces: false, placesWorkTogether: false, moveBetweenPlaces: false, roomFeed: true, roomFeedSince: expect.any(Number), usbPhoneTakeover: false });
     const untouched = JSON.parse(readFileSync(join(home, ".openmausbot", "config.json"), "utf8"));
     expect(untouched.features?.skillAuthoring).toBeUndefined();
     expect(untouched.features?.skillReview).toBeUndefined();
@@ -9977,15 +10202,29 @@ describe("harness HTTP API", () => {
       features: { skillAuthoring: false },
     });
     expect(saved.status).toBe(200);
-    expect(saved.body.features).toEqual({ browser: false, skillAuthoring: false, skillReview: false, skillReviewSteps: 10, skillsLibrary: false, shareLearnedSkills: "off", showToolCalls: false, sharedComputers: false, claudeUserMcp: false, claudeUserSkills: false, autoRecall: true, roomMemoryCapture: false, parallelRoomJobs: true, savedSteps: true, savedStepsHere: process.platform === "darwin", usbPhoneTakeover: false });
+    expect(saved.body.features).toEqual({ browser: false, skillAuthoring: false, skillReview: false, skillReviewSteps: 10, skillsLibrary: false, shareLearnedSkills: "off", showToolCalls: false, sharedComputers: false, claudeUserMcp: false, continueAfterLimit: false, claudeUserSkills: false, autoRecall: true, roomMemoryCapture: false, parallelRoomJobs: true, savedSteps: true, savedStepsHere: process.platform === "darwin", skillBurger: true, threadTabs: false, suggestedReplies: true, promotions: true, allPlaces: false, placesWorkTogether: false, moveBetweenPlaces: false, roomFeed: true, roomFeedSince: expect.any(Number), usbPhoneTakeover: false });
 
     const disk = JSON.parse(readFileSync(join(home, ".openmausbot", "config.json"), "utf8"));
     // Earlier browser coverage may have persisted its own toggle: opting out must preserve sibling settings.
     expect(disk.features).toEqual({ ...untouched.features, skillAuthoring: false });
 
+    const resume = await api("PATCH", "/api/config", { features: { continueAfterLimit: true } });
+    expect(resume.body.features.continueAfterLimit).toBe(true);
+    expect(JSON.parse(readFileSync(join(home, ".openmausbot", "config.json"), "utf8")).features.continueAfterLimit).toBe(true);
+    await api("PATCH", "/api/config", { features: { continueAfterLimit: false } });
+    // The room feed has no switch: an older client's roomFeed is dropped, never saved, and the feed stays reported.
+    const burger = await api("PATCH", "/api/config", { features: { skillBurger: false, threadTabs: true, roomFeed: false } });
+    expect(burger.body.features).toMatchObject({ skillBurger: false, threadTabs: true, roomFeed: true });
+    const kept = JSON.parse(readFileSync(join(home, ".openmausbot", "config.json"), "utf8")).features;
+    expect(kept).toMatchObject({ skillBurger: false, threadTabs: true });
+    expect(kept.roomFeed).toBeUndefined();
+    const quiet = await api("PATCH", "/api/config", { features: { suggestedReplies: false } });
+    expect(quiet.body.features).toMatchObject({ suggestedReplies: false });
+    await api("PATCH", "/api/config", { features: { skillBurger: true, threadTabs: false, suggestedReplies: true } });
+
     const tools = await api("PATCH", "/api/config", { features: { showToolCalls: true } });
     expect(tools.status).toBe(200);
-    expect(tools.body.features).toEqual({ browser: false, skillAuthoring: false, skillReview: false, skillReviewSteps: 10, skillsLibrary: false, shareLearnedSkills: "off", showToolCalls: true, sharedComputers: false, claudeUserMcp: false, claudeUserSkills: false, autoRecall: true, roomMemoryCapture: false, parallelRoomJobs: true, savedSteps: true, savedStepsHere: process.platform === "darwin", usbPhoneTakeover: false });
+    expect(tools.body.features).toEqual({ browser: false, skillAuthoring: false, skillReview: false, skillReviewSteps: 10, skillsLibrary: false, shareLearnedSkills: "off", showToolCalls: true, sharedComputers: false, claudeUserMcp: false, continueAfterLimit: false, claudeUserSkills: false, autoRecall: true, roomMemoryCapture: false, parallelRoomJobs: true, savedSteps: true, savedStepsHere: process.platform === "darwin", skillBurger: true, threadTabs: false, suggestedReplies: true, promotions: true, allPlaces: false, placesWorkTogether: false, moveBetweenPlaces: false, roomFeed: true, roomFeedSince: expect.any(Number), usbPhoneTakeover: false });
 
     const bot = (await api("POST", "/api/bots", {})).body.bot;
     try {
@@ -11018,6 +11257,25 @@ describe("harness HTTP API", () => {
     await api("PATCH", "/api/config", { localVm: { mode: "shared", maxInstances: 2 } });
   });
 
+  it("keeps the config-file VPS desktop idle timeout apart from the private desktop's and out of the app's settings", async () => {
+    const get = async () => (await api("GET", "/api/config")).body;
+    expect((await get()).vpsIdle).toBeUndefined();
+    try {
+      for (const timeoutMinutes of [4, 1441, 5.5, "5", null]) {
+        expect((await api("PATCH", "/api/config", { vpsIdle: { timeoutMinutes } })).status).toBe(400);
+      }
+      const saved = await api("PATCH", "/api/config", { vpsIdle: { timeoutMinutes: 5 } });
+      expect(saved.status).toBe(200);
+      expect(saved.body).toMatchObject({ localVm: { idleTimeoutMinutes: 480 } });
+      expect(saved.body.vpsIdle).toBeUndefined();
+      await api("PATCH", "/api/config", { localVm: { idleTimeoutMinutes: 30 } });
+      expect(await get()).toMatchObject({ localVm: { idleTimeoutMinutes: 30 } });
+      expect(JSON.parse(readFileSync(join(home, ".openmausbot", "config.json"), "utf8")).vpsIdle).toEqual({ timeoutMinutes: 5 });
+    } finally {
+      await api("PATCH", "/api/config", { vpsIdle: { timeoutMinutes: 480 }, localVm: { idleTimeoutMinutes: 480 } });
+    }
+  });
+
   it("validates, persists and applies the Local VM idle timeout in shared and per-bot modes", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     try {
@@ -11173,16 +11431,55 @@ describe("harness HTTP API", () => {
         (candidate: { id: string }) => candidate.id === bot.id,
       )).toBe(false);
 
-      const cleared = await api("PUT", "/api/config", { vps: { sshAlias: "" } });
-      expect(cleared.status).toBe(503);
-      expect(cleared.body.error).toContain("fixture SSH is unavailable");
-      expect(cleared.body.error).toContain("Keep the current SSH config alias");
+      // A server that answers with a list that can't be verified still keeps the alias.
+      rmSync(fakeSshUnavailable, { force: true });
+      writeFileSync(fakeVpsFixture, JSON.stringify({ id: "z".repeat(64), name: containerName }));
+      const unverified = await api("PUT", "/api/config", { vps: { sshAlias: "" } });
+      expect(unverified.status, JSON.stringify(unverified.body)).toBe(503);
+      expect(unverified.body.error).toContain("Keep the current SSH config alias");
       expect((await api("GET", "/api/config")).body.vps.sshAlias).toBe("fixture-vps");
+      writeFileSync(fakeSshUnavailable, "");
+      writeFileSync(fakeVpsFixture, JSON.stringify({ id: "a".repeat(64), name: containerName }));
+
+      const environmentId = readFileSync(join(home, ".openmausbot", "environment-id"), "utf8").trim();
+      const cleared = await api("PUT", "/api/config", { vps: { sshAlias: "" } });
+      expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+      expect(cleared.body.notice).toContain("Removed. fixture-vps could not be reached");
+      expect(cleared.body.notice).toContain(`docker -H ssh://fixture-vps ps -a --filter label=com.openmausbot.environment=${environmentId} `);
+      expect(cleared.body.notice).toContain("docker -H ssh://fixture-vps rm -f <name>");
+      expect(cleared.body.notice).toContain("docker -H ssh://fixture-vps ps -a --filter label=com.openmausbot.vps=1 lists every managed one");
+      expect(cleared.body.notice).toContain("A name that only starts with openmausbot-vps- does not prove it is this installation's: if you have nothing more, leave it");
+      expect((await api("GET", "/api/config")).body.vps.sshAlias).toBe("");
+      expect(existsSync(fakeVpsFixture)).toBe(true);
     } finally {
       rmSync(fakeSshUnavailable, { force: true });
       rmSync(fakeVpsFixture, { force: true });
       rmSync(fakeDockerLog, { force: true });
       await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
+      expect((await api("PUT", "/api/config", { vps: { sshAlias: "" } })).status).toBe(200);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("replaces an unreachable VPS SSH alias without requiring the old host", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { vps: { sshAlias: "" } })).status).toBe(200);
+      writeFileSync(fakeSshUnavailable, "");
+      rmSync(fakeSshLog, { force: true });
+
+      const saved = await api("PUT", "/api/config", { vps: { sshAlias: "rockpi4" } });
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+      expect((await api("GET", "/api/config")).body.vps.sshAlias).toBe("rockpi4");
+
+      const replaced = await api("PUT", "/api/config", { vps: { sshAlias: "dietpi" } });
+      expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
+      expect((await api("GET", "/api/config")).body.vps.sshAlias).toBe("dietpi");
+
+      const cleared = await api("PUT", "/api/config", { vps: { sshAlias: "" } });
+      expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+      expect(cleared.body.notice).toContain("Removed. dietpi could not be reached");
+      expect((await api("GET", "/api/config")).body.vps.sshAlias).toBe("");
+    } finally {
+      rmSync(fakeSshUnavailable, { force: true });
       expect((await api("PUT", "/api/config", { vps: { sshAlias: "" } })).status).toBe(200);
     }
   });
@@ -11260,7 +11557,7 @@ describe("harness HTTP API", () => {
 
       const immediate = (await api("GET", "/api/bots?messages=0")).body;
       expect(immediate.groups.find((group: { id: string }) => group.id === room.id)?.working).toBe(true);
-      expect((await api("PATCH", `/api/groups/${room.id}/tasks/${room.threadId}`, { title: "Too soon" })).status).toBe(409);
+      expect((await api("PATCH", `/api/groups/${room.id}/tasks/${room.threadId}`, { title: "Mid turn" })).status).toBe(200);
       expect((await api("PATCH", `/api/groups/${room.id}`, { memberIds: [first.id] })).status).toBe(409);
 
       const interrupted = await api("POST", `/api/groups/${room.id}/interrupt`, {
@@ -12396,8 +12693,14 @@ describe("harness HTTP API", () => {
 
     const saved = await api("PUT", "/api/config", { vps: { sshAlias: "production-vps" } });
     expect(saved.status).toBe(200);
-    expect(saved.body.vps).toEqual({ configured: true, sshAlias: "production-vps" });
+    expect(saved.body.vps).toEqual({ configured: true, sshAlias: "production-vps", servers: [], memoryGb: 4, cpus: 2 });
     expect(JSON.stringify(saved.body)).not.toContain("privateKey");
+
+    // Named servers are their own list: saving it leaves the default server alone.
+    const named = await api("PUT", "/api/config", { vpsServers: [{ name: "Home lab", sshAlias: "home-lab" }] });
+    expect(named.status, JSON.stringify(named.body)).toBe(200);
+    expect(named.body.vps).toEqual({ configured: true, sshAlias: "production-vps", servers: [{ name: "Home lab", sshAlias: "home-lab" }], memoryGb: 4, cpus: 2 });
+    expect((await api("PUT", "/api/config", { vpsServers: [{ name: "Bad", sshAlias: "prod; reboot" }] })).status).toBe(400);
 
     const patched = await api("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps" });
     expect(patched.status).toBe(200);
@@ -12432,7 +12735,7 @@ describe("harness HTTP API", () => {
     const memberStream = await openSse(`${BASE}/api/events`, { authorization: `Bearer ${memberToken}` });
     const ownerStream = await openSse(`${BASE}/api/events`);
     try {
-      expect((await asMember("GET", "/api/config")).body.vps).toEqual({ configured: true, sshAlias: "" });
+      expect((await asMember("GET", "/api/config")).body.vps).toEqual({ configured: true, sshAlias: "", servers: [], memoryGb: 4, cpus: 2 });
       const listed = (await asMember("GET", "/api/bots?messages=0")).body.bots.find((candidate: any) => candidate.id === bot.id);
       expect(listed).toMatchObject({ id: bot.id, cloudBackend: "vps" });
       expect(listed).not.toHaveProperty("vpsAlias");
@@ -12458,6 +12761,8 @@ describe("harness HTTP API", () => {
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
     expect(cleared.body.bot.vpsAlias).toBeUndefined();
     expect((await api("PATCH", "/api/config", { vps: { sshAlias: "" } })).status).toBe(200);
+    const emptied = await api("PUT", "/api/config", { vpsServers: [] });
+    expect(emptied.body.vps.servers).toEqual([]);
   });
 
   it("validates a Composio project key, creates a Session, and keeps externally stored secrets off disk", async () => {
@@ -12545,7 +12850,10 @@ describe("harness HTTP API", () => {
       const asMember = await fetch(`${BASE}/api/bots/${bot.id}/connector-cards/${cardId}/authorize`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${memberToken}` }, body: JSON.stringify({ threadId: bot.threadId }),
       });
-      expect({ status: asMember.status, body: await asMember.json() }).toEqual({ status: 403, body: { error: "forbidden: this session lacks the admin scope" } });
+      expect({ status: asMember.status, body: await asMember.json() }).toEqual({
+        status: 403,
+        body: { error: "forbidden: this session lacks the admin scope", errorKey: "serverError.auth.lacksScope", errorParams: { scope: "admin" } },
+      });
       expect(connectorLinkRequests).toHaveLength(before);
       expect(await cardNow()).toEqual(untouched);
     } finally {
@@ -13180,9 +13488,10 @@ describe("harness HTTP API", () => {
       });
       expect(saved.status).toBe(200);
       expect(saved.body.imageGen).toEqual({ provider: "custom", configured: true, model: "local/image",
-        primary: { provider: "custom", model: "local/image", configured: true }, fallback: null, ready: true, maxPerTurn: 4,
+        primary: { provider: "custom", model: "local/image", configured: true }, fallback: null, ready: true, auto: false, maxPerTurn: 4,
         customUrl: "http://127.0.0.1:4321/v1", customModel: "local/image",
-        openaiConfigured: true, xaiConfigured: false, customKeyConfigured: true, geminiConfigured: false, openrouterConfigured: false });
+        openaiConfigured: true, xaiConfigured: false, customKeyConfigured: true, geminiConfigured: false, openrouterConfigured: false,
+        connections: { openai: false, gemini: false, openrouter: false, xai: false, modelgo: false } });
       for (const secret of ["openai-avatar-fixture", "custom-avatar-fixture"]) {
         expect(JSON.stringify(saved.body)).not.toContain(secret);
         expect(readFileSync(join(home, ".openmausbot", "config.json"), "utf8")).not.toContain(secret);
@@ -13392,7 +13701,7 @@ describe("bot memory API", () => {
         body: JSON.stringify({ command: "ls" }),
       });
       expect(exec.status).toBe(409);
-      expect(((await exec.json()) as { error: string }).error).toContain("no Local VM desktop");
+      expect(await exec.json()).toMatchObject({ code: "no_vm_for_turn", error: expect.stringContaining("no Local VM or Self-hosted VPS desktop") });
 
       for (let count = 2; count < 10; count += 1) expect((await attach({ path: "song.mp3" })).status).toBe(200);
       const flooded = await attach({ path: "song.mp3" });
@@ -13457,6 +13766,8 @@ describe("bot memory API", () => {
       const old = join(designs, "last-week.jpg");
       writeFileSync(old, "jpeg-old");
       utimesSync(old, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+      // Full access may send any readable file; below it, only a file saved this turn.
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "ask" })).status).toBe(200);
 
       const plain = await mintTestCapability(BASE, bot.id, bot.threadId);
       writeFileSync(join(designs, "PREVIEW.jpg"), "jpeg-new");
@@ -13489,6 +13800,38 @@ describe("bot memory API", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ path: join(designs, "PREVIEW.jpg") }),
       })).status).toBe(403);
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
+  it("delivers any readable file at Full access on a self-hosted install, and only there", async () => {
+    const bot = (await api("POST", "/api/bots", {})).body.bot;
+    try {
+      const attachWith = (token: string, path: string) => fetch(`${BASE}/api/internal/attach-file`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      mkdirSync(workspaceOf(bot.id), { recursive: true });
+      const shared = join(home, "Team", "Shared");
+      mkdirSync(shared, { recursive: true });
+      const old = join(shared, "report.pdf");
+      writeFileSync(old, "%PDF-shared");
+      utimesSync(old, new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000));
+      writeFileSync(join(shared, ".env"), "TOKEN=x");
+
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "ask" })).status).toBe(200);
+      const asking = await mintTestCapability(BASE, bot.id, bot.threadId, { deliversSavedFiles: true });
+      expect((await attachWith(asking, old)).status).toBe(403);
+
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "full" })).status).toBe(200);
+      const hosted = await mintTestCapability(BASE, bot.id, bot.threadId);
+      expect((await attachWith(hosted, old)).status).toBe(403);
+      const full = await mintTestCapability(BASE, bot.id, bot.threadId, { deliversSavedFiles: true });
+      expect((await attachWith(full, old)).status).toBe(200);
+      expect((await attachWith(full, join(shared, ".env"))).status).toBe(403);
+      expect(readFileSync(old, "utf8")).toBe("%PDF-shared");
     } finally {
       await api("DELETE", `/api/bots/${bot.id}`);
     }
@@ -14677,6 +15020,20 @@ describe("message pages", () => {
     expect(await saved.text()).toBe("delivered photo bytes");
   });
 
+  it("saves a file attached to a hand-off result card, and only that file", async () => {
+    const threadId = "test-linked-file-room-thread";
+    const save = (id: string, path: string) => api("POST", `/api/threads/${threadId}/messages/${id}/file`, { path });
+    const attached = await fetch(`${BASE}/api/threads/${threadId}/messages/handoff-result-card/file`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: join(home, ".openmausbot", "attachments", "5e1dbd0a-7c3a-4f1e-9b2d-6a0c4f8e2b71.png") }),
+    });
+    expect(attached.status).toBe(200);
+    expect(await attached.text()).toBe("delivered photo bytes");
+    expect((await save("handoff-result-card", join(home, "Downloads", "sideboard.png"))).status).toBe(403);
+    expect((await save("plain-activity-card", join(home, ".openmausbot", "attachments", "5e1dbd0a-7c3a-4f1e-9b2d-6a0c4f8e2b71.png"))).status).toBe(403);
+  });
+
   it("downloads an exact user attachment only from the private attachment store", async () => {
     const threadId = "test-linked-file-room-thread";
     const shared = join(home, ".openmausbot", "attachments", "shared-notes.pdf");
@@ -14726,8 +15083,10 @@ describe("message pages", () => {
 });
 
 describe("resumable event stream", () => {
+  // A bot-level field: one numbered frame per change. A conversation's change (an unread mark is one) also sends the
+  // thread's own frame, which would number two.
   const nudge = async (botId: string) => {
-    const res = await api("PATCH", `/api/bots/${botId}`, { unread: true });
+    const res = await api("PATCH", `/api/bots/${botId}`, { mascotExpression: "happy" });
     expect(res.status).toBe(200);
   };
 

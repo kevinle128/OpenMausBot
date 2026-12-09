@@ -52,6 +52,7 @@ function profiles(): Record<string, Record<string, string>> {
             OMB_SKILL_AUTHORING_ENABLED: flag(skills),
             OMB_SHARED_COMPUTERS_ENABLED: flag(shared),
             OMB_VOICE_NOTES: flag(voice),
+            OMB_SPEECH: flag(voice),
             OMB_CHIEF_OF_STAFF: flag(chief),
             OMB_COMPUTER_SELECTION: "1",
           };
@@ -72,9 +73,14 @@ function profiles(): Record<string, Record<string, string>> {
   all["default+images"] = { ...all.default!, OMB_IMAGE_GENERATION: "1" };
   all["skills+shared+voice+x+team+images+hosting"] = { ...all["skills+shared+voice+x+team+images"]!, OMB_APP_HOSTING: "1" };
   all["default+hosting"] = { ...all.default!, OMB_APP_HOSTING: "1" };
+  all["skills+shared+voice+x+team+images+hosting+video"] = { ...all["skills+shared+voice+x+team+images+hosting"]!, OMB_VIDEO_GENERATION: "1" };
+  all["default+video"] = { ...all.default!, OMB_VIDEO_GENERATION: "1" };
+  all["skills+shared+voice+x+team+board"] = { ...all["skills+shared+voice+x+team"]!, OMB_TEAM_BOARD: "1" };
+  all["default+room+board"] = { ...all["default+room"]!, OMB_TEAM_PEOPLE: "1", OMB_TEAM_BOARD: "1" };
   all["default+paseo"] = { ...all.default!, OMB_PASEO_TOOLS: "1" };
-  all["skills+shared+voice+x+team+images+hosting+paseo"] = { ...all["skills+shared+voice+x+team+images+hosting"]!, OMB_PASEO_TOOLS: "1" };
+  all["skills+shared+voice+x+team+images+hosting+video+paseo"] = { ...all["skills+shared+voice+x+team+images+hosting+video"]!, OMB_PASEO_TOOLS: "1" };
   all["default+tools-off"] = { ...all.default!, OMB_TOOLS_OFF: "pages,meetings" };
+  all["skills+teammates-off"] = { ...all.skills!, OMB_TEAMMATE_SKILLS: "0" };
   return all;
 }
 
@@ -82,46 +88,51 @@ const PROFILES = profiles();
 /** Refused by the server to every bot that is not a Chief of Staff. */
 const CHIEF_ONLY_TOOLS = ["create_bot", "list_team_setup", "propose_team_setup", "propose_bot_deletion", "manage_room", "retry_thread"];
 /** The profile that mounts the most: its bridged list is checked in whole. */
-const FULL = "skills+shared+voice+x+team+images+hosting+paseo";
+const FULL = "skills+shared+voice+x+team+images+hosting+video+paseo";
 
 /** Bytes of each bridged list when its budget was last set. A list may not
  * exceed this by more than 2%, and may not undercut it by more than 2%
  * either: lock a saving in by lowering the number. A Chief's list is longer
  * than another bot's only by the Chief-only names in find_tool's description. */
 const BUDGET_BASELINE: Record<string, number> = {
-  "default": 17726,
-  "voice": 18507,
-  "shared": 17766,
-  "shared+voice": 18547,
-  "skills": 17753,
-  "skills+voice": 18534,
-  "skills+shared": 17793,
-  "skills+shared+voice": 18574,
-  "non-chief": 17609,
-  "voice+non-chief": 18390,
-  "shared+non-chief": 17649,
-  "shared+voice+non-chief": 18430,
-  "skills+non-chief": 17636,
-  "skills+voice+non-chief": 18417,
-  "skills+shared+non-chief": 17676,
-  "skills+shared+voice+non-chief": 18457,
-  "skills+shared+voice+cloud-home": 18590,
-  "skills+shared+voice+non-chief+cloud-home": 18473,
-  "skills+shared+voice+x": 18635,
-  "skills+shared+voice+x+team": 18635,
-  "default+legacy-switches": 17726,
-  "default+mausbot": 17778,
-  "skills+shared+voice+mausbot": 18626,
-  "default+no-computer-pick": 16514,
-  "default+room": 16455,
-  "non-chief+room": 16338,
-  "skills+shared+voice+x+team+images": 18651,
-  "default+images": 17742,
-  "skills+shared+voice+x+team+images+hosting": 19853,
-  "default+hosting": 18928,
-  "default+paseo": 18624,
-  "skills+shared+voice+x+team+images+hosting+paseo": 20763,
-  "default+tools-off": 16087,
+  "default": 18420,
+  "voice": 19175,
+  "shared": 18460,
+  "shared+voice": 19215,
+  "skills": 21402,
+  "skills+voice": 22157,
+  "skills+shared": 21442,
+  "skills+shared+voice": 22197,
+  "non-chief": 18303,
+  "voice+non-chief": 19058,
+  "shared+non-chief": 18343,
+  "shared+voice+non-chief": 19098,
+  "skills+non-chief": 20897,
+  "skills+voice+non-chief": 21652,
+  "skills+shared+non-chief": 20937,
+  "skills+shared+voice+non-chief": 21692,
+  "skills+shared+voice+cloud-home": 22213,
+  "skills+shared+voice+non-chief+cloud-home": 21708,
+  "skills+shared+voice+x": 22258,
+  "skills+shared+voice+x+team": 22258,
+  "skills+shared+voice+x+team+images": 22286,
+  "default+legacy-switches": 18420,
+  "default+mausbot": 18472,
+  "skills+shared+voice+mausbot": 22249,
+  "default+no-computer-pick": 17208,
+  "default+room": 17106,
+  "non-chief+room": 16989,
+  "default+images": 18448,
+  "skills+shared+voice+x+team+images+hosting": 23549,
+  "default+hosting": 19683,
+  "skills+shared+voice+x+team+images+hosting+video": 23565,
+  "default+video": 18436,
+  "skills+shared+voice+x+team+board": 22295,
+  "default+room+board": 17143,
+  "default+paseo": 19055,
+  "skills+shared+voice+x+team+images+hosting+video+paseo": 24200,
+  "default+tools-off": 16602,
+  "skills+teammates-off": 21014,
 };
 
 type RpcAnswer = { id: number; result?: { tools?: unknown[]; content?: Array<{ text: string }>; isError?: boolean }; error?: { code: number; message: string } };
@@ -295,7 +306,8 @@ describe("agents proxy tools/list golden with the tool bridge on", () => {
       const selects = PROFILES[name]!.OMB_COMPUTER_SELECTION === "1";
       const off = toolsOffNames(toolsOffFromEnv(PROFILES[name]!.OMB_TOOLS_OFF));
       // publish_app puts an app on the public web, so the host counts it as outbound and it is never behind use_tool.
-      expect(hotOf(name).filter((tool) => tool !== "send_voice_note" && tool !== "publish_app" && tool !== "send_agent_prompt"), name).toEqual(base.filter((tool) => (selects || tool !== "select_computer") && !off.has(tool)));
+      expect(hotOf(name).filter((tool) => tool !== "send_voice_note" && tool !== "publish_app" && tool !== "skill_manage" && tool !== "send_agent_prompt"), name).toEqual(base.filter((tool) => (selects || tool !== "select_computer") && !off.has(tool)));
+      expect(hotOf(name).includes("skill_manage"), name).toBe(PROFILES[name]!.OMB_SKILL_AUTHORING_ENABLED === "1" && !off.has("skill_manage"));
       expect(hotOf(name).includes("publish_app"), name).toBe(PROFILES[name]!.OMB_APP_HOSTING === "1");
       // send_agent_prompt is outbound by its name, so a bot with the Paseo tools on always has it listed, never behind use_tool.
       expect(hotOf(name).includes("send_agent_prompt"), name).toBe(PROFILES[name]!.OMB_PASEO_TOOLS === "1");
