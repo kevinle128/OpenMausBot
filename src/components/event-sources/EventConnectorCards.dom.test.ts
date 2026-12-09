@@ -64,9 +64,8 @@ describe("Unified Forge App cards (GitHub Event & self-hosted GitLab Event)", ()
     expect(el.textContent).toContain("GitLab Event");
     expect(el.textContent).toContain("@kevinle128");
     expect(el.textContent).toContain("Required PAT scopes");
-    const imgs = [...el.querySelectorAll<HTMLImageElement>("img")].map((img) => img.src);
-    expect(imgs).toContain("https://logos.example/github.svg");
-    expect(imgs.some((src) => src.includes("domain=gitlab.com"))).toBe(true);
+    // Both marks ship with the app, so the shared ServiceIcon draws them without a remote picture.
+    expect(el.querySelectorAll("[data-app-mark]").length).toBe(2);
     expect(el.querySelector<HTMLInputElement>("input[type='url']")!.value).toBe("");
 
     await act(async () => { root!.render(createElement(EventConnectorCards, { filter: "all", category: "Social", search: "", onCount })); });
