@@ -48,6 +48,7 @@ function world() {
       threads.set(threadId, (threads.get(threadId) ?? []).map(line => (line.id === id ? { ...line, ...fields } : line)));
     },
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
+    newestMessageId: (threadId: string) => threads.get(threadId)?.at(-1)?.id,
     activePath: (threadId: string) => threads.get(threadId) ?? [],
     patchTask: () => undefined, patchGroup: () => undefined,
     onChange: () => () => undefined,
