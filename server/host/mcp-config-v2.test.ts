@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR, type AppConfig } from "../config.ts";
 import { McpOAuthManager } from "../mcp-oauth.ts";
 import * as probeModule from "../mcp-probe.ts";
-import { listMcpServers, type StoredMcpServer } from "../mcp-registry.ts";
+import { listMcpServers, MAX_MCP_SERVERS_TOTAL, type StoredMcpServer } from "../mcp-registry.ts";
 import { startFakeV2Server, type FakeV2Server } from "../mcp-v2/testing/fake-v2-server.ts";
 import { createMcpConfig } from "./mcp-config.ts";
 import type { TeamConnectionsHost } from "./team-connections-host.ts";
@@ -73,11 +73,12 @@ describe("a v2 connection and each person's own connection", () => {
 });
 
 describe("the server limit and a v2 connection", () => {
-  it("checks the per-bot limit again when a v2 connection is turned into a legacy one", () => {
+  it("counts a v2 connection in the one server total, so turning it into a legacy one at the limit still fits and one more does not", () => {
     const { config, cfg } = fixture();
-    cfg.mcpServers = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`s${i}`, { command: "x", args: [], env: {}, enabled: false }]));
+    cfg.mcpServers = Object.fromEntries(Array.from({ length: MAX_MCP_SERVERS_TOTAL - 1 }, (_, i) => [`s${i}`, { command: "x", args: [], env: {}, enabled: false }]));
     expect(config.add("archon", v2("https://archon.example.com/mcp")).status).toBe(201);
     const legacy = { type: "http", url: "https://archon.example.com/mcp", headers: {}, enabled: false } as StoredMcpServer;
-    expect(config.replace("archon", legacy)).toEqual({ status: 400, error: "You can add at most 20 MCP servers." });
+    expect(config.replace("archon", legacy).status).toBe(200);
+    expect(config.add("one-more", legacy)).toEqual({ status: 400, error: `You can add at most ${MAX_MCP_SERVERS_TOTAL} MCP servers in all.` });
   });
 });

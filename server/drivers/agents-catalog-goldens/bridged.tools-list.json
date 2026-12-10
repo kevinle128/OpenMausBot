@@ -435,11 +435,11 @@
         "properties": {
           "host": {
             "type": "string",
-            "description": "The host's label or id, from list_hosts."
+            "description": "A host label or id from list_hosts."
           },
           "agentId": {
             "type": "string",
-            "description": "The agentId create_agent gave."
+            "description": "The agentId from create_agent."
           },
           "prompt": {
             "type": "string",

@@ -287,16 +287,17 @@ describe("the inbox of a place that is no team's", () => {
     expect(f.inbox.count(OWNER)).toBe(1);
   });
 
-  it("keeps the Results chat's copy when the Inbox limit cuts the older original", () => {
+  it("lists the original of an automation's question, not the Results chat's copy, even when 200 newer asks fill the view", () => {
     const f = setup();
     const original = f.ask("eli-launch", "q", {}, 1);
     for (let index = 0; index < 200; index++) f.ask("eli-main", `r${index}`, {}, 2 + index);
     f.cards.push({ ...original, threadId: "eli-pricing", id: "copy-q", at: 1_000, copyOf: original.id });
-    const ids = f.inbox.view(OWNER).rows.map((row) => row.id);
-    expect(ids).toHaveLength(200);
-    expect(ids[0]).toBe("copy-q");
-    expect(ids).not.toContain("card-q");
-    expect(f.inbox.view(OWNER).rows[0]).not.toHaveProperty("copyOf");
+    const rows = f.inbox.view(OWNER).rows;
+    const ids = rows.map((row) => row.id);
+    expect(ids, "every open ask is listed, so the original is never cut").toHaveLength(201);
+    expect(ids).toContain("card-q");
+    expect(ids).not.toContain("copy-q");
+    expect(rows[0]).not.toHaveProperty("copyOf");
   });
 
   it("still lists the Results chat's copy when the person can't see the run's own chat", () => {

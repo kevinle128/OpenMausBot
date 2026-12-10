@@ -11,7 +11,7 @@ export function isMacScreenLocked(registry: string): boolean {
 export function readScreenLocked(platform: NodeJS.Platform = process.platform): Promise<boolean> {
   if (platform !== "darwin") return Promise.resolve(false);
   return new Promise((resolve) => {
-    execFile("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"], { timeout: 2_000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+    execFile("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"], { timeout: 2_000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
       resolve(!error && isMacScreenLocked(stdout));
     });
   });
